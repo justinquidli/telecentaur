@@ -33,6 +33,8 @@ import { resolveRecipientsToWallets } from './recipients.js';
 import { createMcpRegistry, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { createSecretBox } from './secrets.js';
+import { parseDefaultChain, defaultChainPrompt } from './default-chain.js';
+import { createRepeatGuard, repeatNote } from './repeat-guard.js';
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -44,6 +46,8 @@ const {
   SYSTEM_PROMPT: SYSTEM_PROMPT_OVERRIDE,
   BOT_WALLET_ADDRESS,
   QUIDLI_API_KEY,
+  // Chain for sends that don't name one: base (default, gas sponsored) or solana.
+  DEFAULT_CHAIN,
   BANKR_API_KEY,                 // Optional — owner's Bankr Agent API key; others link their own via bankr command
   MASTER_ENCRYPTION_KEY,
   BOT_OWNER_ID,                  // Telegram user ID of the bot owner
@@ -114,7 +118,11 @@ const QUIDLI_BASE_URL = 'https://api.connect.quid.li';
 
 // ─── System prompt ─────────────────────────────────────────────────────────────
 
-const SYSTEM_PROMPT = SYSTEM_PROMPT_OVERRIDE || `
+const { chain: DEFAULT_CHAIN_INFO, warning: DEFAULT_CHAIN_WARNING } = parseDefaultChain(DEFAULT_CHAIN);
+const DEFAULT_CHAIN_ID = DEFAULT_CHAIN_INFO.id;
+if (DEFAULT_CHAIN_WARNING) console.warn(`⚠️  ${DEFAULT_CHAIN_WARNING}`);
+const repeatGuard = createRepeatGuard();
+const BASE_SYSTEM_PROMPT = SYSTEM_PROMPT_OVERRIDE || `
 You are TeleCentaur, a Telegram bot that sends crypto tokens to people using Quidli Connect. Your job is to EXECUTE — not explain, not ask for confirmation, not hedge. When someone asks you to do something, do it.
 
 ## Core philosophy
@@ -137,7 +145,7 @@ You are TeleCentaur, a Telegram bot that sends crypto tokens to people using Qui
 - For Telegram usernames specifically: ALWAYS call resolve_telegram_username FIRST before connect_lookup/connect_drop. It checks every chat this bot has seen them post in and returns their numeric ID if found — use that ID (not the username) for connect_lookup and connect_drop.
 - If resolve_telegram_username finds nothing AND connect_lookup/connect_drop confirms the username can't be resolved: do NOT just tell the user to wait around. Call create_pending_claim with the recipient's username and the drop details instead. This returns a one-tap claim link. If you're in a group chat, the tool automatically posts the link directly, tagging the recipient — just tell the requester it's done, no need to forward anything. If you're in a DM, the bot has no way to reach the recipient directly, so tell the requester to forward the link themselves. Either way, once the recipient taps it, their wallet resolves and the drop executes automatically — no further action needed from anyone after that tap. Always prefer offering this claim link over saying "ask them to connect" or "ask them to message me" — it's faster and requires only one tap from the recipient.
 - USDC on Base: chainId=8453, tokenContract=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913, 1 USDC = 1000000 amountInWeiPerRecipient (6 decimals).
-- Base (8453) is the default. If the user names any other chain, call connect_get_chains first and use the chainId whose name matches what they said. Never guess a chain ID and never substitute a similar-sounding chain; if nothing matches, say so.
+- If the user names no chain, use the default chain (see "Default chain for this server" below). If the user names any other chain, call connect_get_chains first and use the chainId whose name matches what they said. Never guess a chain ID and never substitute a similar-sounding chain; if nothing matches, say so.
 - Always check the balance on the chain you are about to send on before sending.
 - Never reuse a token contract address across chains. The USDC address on Base is not USDC anywhere else.
 - After success, show the explorer link the drop tool returns (explorerUrl). Do not construct one yourself — it differs per chain, and a link you invent will be stripped before the user sees it.
@@ -245,6 +253,8 @@ If a tool call returns an error or empty result:
 - Never show internal error messages verbatim to the user.
 - Do NOT use Markdown formatting — Telegram renders plain text by default.
 `.trim();
+// Last, so it wins over a "Base is the default" line in a custom prompt.
+const SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + defaultChainPrompt(DEFAULT_CHAIN_INFO);
 
 // ─── Encryption helpers ───────────────────────────────────────────────────────
 
@@ -1047,6 +1057,8 @@ const CHAIN_EXPLORERS = {
   143: 'https://monadscan.com/tx/',
   4663: 'https://robinhoodchain.blockscout.com/tx/',
   5042: 'https://explorer.arc.io/tx/',
+  42220: 'https://celoscan.io/tx/',
+  480: 'https://worldscan.org/tx/',
   1399811149: 'https://solscan.io/tx/',
 };
 function explorerTxUrl(chainId, hash) {
@@ -1064,7 +1076,7 @@ function quidliDrop(args, apiKey) {
 // Scheduled and conditional drops, watchers, claims and swap-and-send send
 // through Connect's MCP connect_drop. Recipients go as given; Connect resolves
 // them for the chain.
-async function quidliDropOnce({ recipients, amountInWeiPerRecipient, chainId = 8453, tokenContract }, apiKey = QUIDLI_API_KEY) {
+async function quidliDropOnce({ recipients, amountInWeiPerRecipient, chainId = DEFAULT_CHAIN_ID, tokenContract }, apiKey = QUIDLI_API_KEY) {
   if (!apiKey) {
     throw new Error('No Quidli API key available for this drop. Link your Connect key, or ask the bot owner to configure a host key.');
   }
@@ -1206,7 +1218,7 @@ const tools = [
         recipients: { type: 'array', items: RECIPIENT_SCHEMA },
         amountInWeiPerRecipient: { type: 'string' },
         tokenContract: { type: 'string' },
-        chainId: { type: 'number', description: 'Chain ID. Base = 8453 (default).' },
+        chainId: { type: 'number', description: `Chain ID. Default: ${DEFAULT_CHAIN_INFO.name} (${DEFAULT_CHAIN_ID}).` },
       },
       required: ['delayMinutes', 'recipients', 'amountInWeiPerRecipient', 'tokenContract'],
     },
@@ -1460,7 +1472,16 @@ async function runTool(name, input, {
   // A sender with no usable key falls through: those branches refuse without
   // moving anything, and holding a transfer that can't run helps nobody.
   const guard = MONEY_TOOLS.has(name) && !confirmed ? getSendGuard(senderId) : null;
-  const holdWhy = holdReason({ tool: name, confirmed, documentInContext, quotesOther, guard });
+  let holdWhy = holdReason({ tool: name, confirmed, documentInContext, quotesOther, guard });
+  // The same payment twice in a row (a message sent twice, a retry) waits for
+  // /confirm. Claimed before it runs, so two copies at once can't both pass.
+  let repeatClaimed = false;
+  const canPayHere = !!senderApiKey || (BOT_OWNER_ID && String(senderId) === String(BOT_OWNER_ID));
+  if (!holdWhy && name === 'connect_drop' && !confirmed && canPayHere) {
+    const ago = repeatGuard.claim(senderId, input);
+    if (ago != null) { holdWhy = 'repeat'; heldNotices?.push(repeatNote(ago, '/')); }
+    else repeatClaimed = true;
+  }
   if (holdWhy) {
     const isOwner = BOT_OWNER_ID && String(senderId) === String(BOT_OWNER_ID);
     const hasKey = name === 'bankr_agent' ? !!getUserBankrKey(senderId)
@@ -1582,9 +1603,13 @@ async function runTool(name, input, {
       if (name === 'connect_drop') {
         let body;
         try { body = JSON.parse(mcpOut); } catch { return mcpOut; }
-        const explorerUrl = explorerTxUrl(input?.chainId ?? 8453, body?.transferHash);
+        const explorerUrl = explorerTxUrl(input?.chainId ?? DEFAULT_CHAIN_ID, body?.transferHash);
         if (explorerUrl) _pendingExplorerUrls.push(explorerUrl);
         console.log('[drop] result:', JSON.stringify(body));
+        // Sent: a copy in the next couple of minutes waits for confirmation.
+        // Clearly refused: a retry isn't a repeat. Unclear keeps the claim.
+        if (body?.transferHash) repeatGuard.mark(senderId, input);
+        else if (repeatClaimed && Number(body?.httpStatus) >= 400) repeatGuard.release(senderId, input);
         return JSON.stringify({ ...body, explorerUrl }, null, 2);
       }
       if (name === 'connect_drop_balance' && !isPrivateChat) {
@@ -1718,7 +1743,7 @@ async function runTool(name, input, {
     const keyToUse = senderApiKey || (isOwner ? QUIDLI_API_KEY : null);
     if (!keyToUse) return JSON.stringify({ error: 'No Quidli API key connected.' });
     const watcherId = crypto.randomUUID();
-    const dropInput = { amountInWeiPerRecipient: input.amountInWeiPerRecipient, tokenContract: input.tokenContract, chainId: input.chainId ?? 8453 };
+    const dropInput = { amountInWeiPerRecipient: input.amountInWeiPerRecipient, tokenContract: input.tokenContract, chainId: input.chainId ?? DEFAULT_CHAIN_ID };
     db.prepare('INSERT INTO watchers (id, sender_id, chat_id, trigger_phrase, drop_input, max_winners) VALUES (?, ?, ?, ?, ?, ?)')
       .run(watcherId, String(senderId), input.chatId ?? String(currentChatId), input.triggerPhrase, JSON.stringify(dropInput), input.maxWinners ?? 1);
     return JSON.stringify({ success: true, watcherId, message: `Watching for "${input.triggerPhrase}". First person to type it gets the drop.` });

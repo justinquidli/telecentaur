@@ -3,6 +3,7 @@
  * the prompt: a rule the model holds is one a quoted message can talk it out of.
  */
 import { test } from 'node:test';
+import { createRepeatGuard, repeatNote } from '../repeat-guard.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { formatToolRecord } from '../connect-mcp.js';
@@ -75,7 +76,7 @@ test('the reason survives in the store, so the pending list shows it', () => {
 test('runTool holds on holdReason, with the user\'s own guard', () => {
   const src = readFileSync(new URL('../bot.js', import.meta.url), 'utf8');
   assert.match(src, /const guard = MONEY_TOOLS\.has\(name\) && !confirmed \? getSendGuard\(senderId\) : null;/);
-  assert.match(src, /const holdWhy = holdReason\(\{ tool: name, confirmed, documentInContext, quotesOther, guard \}\);\n\s*if \(holdWhy\) \{/);
+  assert.match(src, /let holdWhy = holdReason\(\{ tool: name, confirmed, documentInContext, quotesOther, guard \}\);/);
   assert.match(src, /tg\.command\('guard'/);
 });
 
@@ -101,6 +102,8 @@ function buildRunTool() {
     holdReason, sendGuardPrompt, TRUST_BATCH_TOOL, TRUST_BATCH_MAX, validateTrustBatch, isTrustAction,
     guards: {}, asked: new Set(),
     getSendGuard: (id) => deps.guards[String(id)] ?? null,
+    repeatGuard: createRepeatGuard(),
+    repeatNote,
     claimSendGuardQuestion: (id) => (deps.asked.has(String(id)) ? false : (deps.asked.add(String(id)), true)),
   };
   const runTool = new Function(...Object.keys(deps), `${fnSrc}\nreturn runTool;`)(...Object.values(deps));
@@ -133,7 +136,7 @@ test('runTool: a user who never chose is asked once, and that send still runs', 
   const { runTool, calls } = buildRunTool();
   const n1 = [], n2 = [];
   await runTool('connect_drop', drop, { senderId: 42, senderApiKey: 'k', currentChatId: 1, heldNotices: n1 });
-  await runTool('connect_drop', drop, { senderId: 42, senderApiKey: 'k', currentChatId: 1, heldNotices: n2 });
+  await runTool('connect_drop', { ...drop, amountInWeiPerRecipient: '2000000' }, { senderId: 42, senderApiKey: 'k', currentChatId: 1, heldNotices: n2 });
   assert.equal(calls.length, 2, 'both sends ran');
   assert.equal(n1.length, 1);
   assert.match(n1[0], /\/guard replies/);
