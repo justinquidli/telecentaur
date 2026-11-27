@@ -307,10 +307,15 @@ test('/confirm runs once, records outcome and verified link for the chat', async
 test('/cancel, failures, throws and bare /confirm', async () => {
   const c = buildConfirm(async () => { throw new Error('must not run'); });
   const h = c.deps.heldActions.hold({ tool: 'connect_drop', input: drop, senderId: '42', channelId: 1, contextId: '1' });
+  const h2 = c.deps.heldActions.hold({ tool: 'connect_drop', input: { ...drop, amountInWeiPerRecipient: '7' }, senderId: '42', channelId: 1, contextId: '1' });
   await c.fn(c.ctx(''), 'confirm');
-  assert.match(c.replies.at(-1), /waiting for confirmation:.*\/confirm/s);
-  await c.fn(c.ctx(h.code), 'cancel');
-  assert.match(c.deps.heldOutcomeRecords.take('1')[0], /CANCELLED/);
+  assert.match(c.replies.at(-1), /waiting for confirmation:.*\/confirm/s, 'two waiting: list them, run neither');
+  await c.fn(c.ctx(h2.code), 'cancel');
+  c.deps.heldOutcomeRecords.take('1');
+  await c.fn(c.ctx(''), 'cancel');
+  assert.match(c.deps.heldOutcomeRecords.take('1')[0], /CANCELLED/, 'one left: a bare /cancel means that one');
+  assert.equal(c.deps.heldActions.listFor('42').length, 0);
+  void h;
   await c.fn(c.ctx('nonsense code'), 'confirm');
   assert.match(c.replies.at(-1), /Usage: \/confirm/);
 
