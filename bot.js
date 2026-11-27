@@ -33,7 +33,7 @@ import { resolveRecipientsToWallets } from './recipients.js';
 import { createMcpRegistry, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { createSecretBox } from './secrets.js';
-import { parseDefaultChain, defaultChainPrompt } from './default-chain.js';
+import { parseDefaultChain, defaultChainPrompt, defaultChainWarning } from './default-chain.js';
 import { createRepeatGuard, repeatNote } from './repeat-guard.js';
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -3608,6 +3608,10 @@ tg.launch({
 }, () => {
   console.log(`✅ TeleCentaur ready — @${tg.botInfo?.username}`);
   console.log(`   Default LLM: ${DEFAULT_LLM_PROVIDER}`);
+  console.log(`   Default chain: ${DEFAULT_CHAIN_INFO.name}`);
+  mcpCallTool('connect_get_chains', {}, QUIDLI_API_KEY)
+    .then((out) => { const w = defaultChainWarning(DEFAULT_CHAIN_INFO, JSON.parse(out)?.chains); if (w) console.warn(`⚠️  ${w}`); })
+    .catch(() => {});
   if (GEMINI_API_KEY) console.log(`   Gemini: ${GEMINI_MODEL} ✓`);
   if (OPENAI_API_KEY) console.log(`   OpenAI: ${OPENAI_MODEL} ✓`);
   if (NOUS_API_KEY) console.log(`   Nous Portal: ${NOUS_MODEL} ✓ (200+ models, per-user override with /llm nous <key> <model>)`);
