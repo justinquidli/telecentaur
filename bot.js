@@ -2873,7 +2873,12 @@ tg.start(async (ctx) => {
 
 async function handleConfirmCommand(ctx, verb, payload = ctx.payload) {
   const senderId = String(ctx.from.id);
-  const code = parseConfirmPayload(payload);
+  let code = parseConfirmPayload(payload);
+  // Exactly one transfer waiting and no code typed: the bare command means that one.
+  if (!code && !String(payload ?? '').trim()) {
+    const mine = heldActions.listFor(senderId);
+    if (mine.length === 1) code = mine[0].code;
+  }
   if (!code) {
     const mine = heldActions.listFor(senderId);
     await ctx.reply(mine.length
