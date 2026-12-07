@@ -200,6 +200,7 @@ function buildRunTool() {
     guards: {}, asked: new Set(),
     getSendGuard: (id) => deps.guards[String(id)] ?? null,
     repeatGuard: createRepeatGuard(),
+    hostKeyOwnerNote: () => '', solanaPreCheck: async () => ({ problem: null, note: null, addr: null }), solanaFailHint: (a) => `low SOL ${a}`, tgNote: (t) => t, 
     repeatNote,
     claimSendGuardQuestion: (id) => (deps.asked.has(String(id)) ? false : (deps.asked.add(String(id)), true)),
   };

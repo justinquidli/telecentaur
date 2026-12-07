@@ -14,7 +14,7 @@ A Claude-powered Telegram bot with [Quidli Connect](https://connect.quid.li) int
 - **Check reputation scores** — get a composite web3 reputation score (Neynar, Lens, Ethos)
 - **Check who you trust** — reply to someone and ask "is this my co-founder?"; the bot checks your onchain trust graph by their account ID, not their display name ([details](#replying-to-a-message))
 - **Send guardrail** — you choose whether sends wait for `/confirm`: never, always, or when you're replying to someone ([details](#send-guardrail))
-- **Check your balance** — native and ERC-20 balances for your Smart Send wallet, so the bot can tell you what's short before a drop fails. Which tokens show up is Connect's call; a token it doesn't report reads as zero. In a group it only says whether you can cover a send; ask in a DM for the amounts
+- **Check your balance** — native and ERC-20 balances for your Smart Send wallet, so the bot can tell you what's short before a drop fails. Which tokens show up is Connect's call; a token it doesn't report reads as zero. In a group it only says whether you can cover a send; ask in a DM for the amounts. `/balance` (or `/balance solana`) shows the amounts, privately. On Solana it also says whether there's enough SOL for fees (keep about 0.01 SOL): a send with no SOL is stopped before it goes out, and low SOL gets a heads-up
 - **Schedule drops** — send tokens at a future time, surviving bot restarts
 - **Conditional drops** — "if BTC is above $100k, send 1 USDC to @alice" — evaluated automatically using real-time web search
 - **Channel watchers** — send tokens to the first person who types a trigger phrase in a group
@@ -153,6 +153,7 @@ Users can link their own Quidli account so drops use their Smart Send wallet. Se
 ```
 /connect <your-api-key>   — link your Quidli account
 /revoke                   — remove your stored API key
+/balance [chain]          - what your Connect wallet holds (works in groups too; the reply comes privately)
 /bankr <your-bankr-key>   — link your Bankr wallet (swaps, prices)
 /bankr                    — check whether a Bankr key is linked
 /bankr_remove             — remove your stored Bankr key

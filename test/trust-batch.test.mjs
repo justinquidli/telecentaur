@@ -33,7 +33,7 @@ function buildRunTool({ mcp } = {}) {
     formatToolRecord,
     explorerTxUrl: () => null, getUserBankrKey: () => null,
     holdReason, sendGuardPrompt, TRUST_BATCH_TOOL, TRUST_BATCH_MAX, validateTrustBatch, isTrustAction,
-    getSendGuard: () => 'none', claimSendGuardQuestion: () => false, repeatGuard: createRepeatGuard(), repeatNote,
+    getSendGuard: () => 'none', claimSendGuardQuestion: () => false, repeatGuard: createRepeatGuard(), repeatNote, hostKeyOwnerNote: () => '', solanaPreCheck: async () => ({ problem: null, note: null, addr: null }), solanaFailHint: (a) => `low SOL ${a}`, tgNote: (t) => t, 
   };
   const runTool = new Function(...Object.keys(deps), `${fnSrc('runTool')}\nreturn runTool;`)(...Object.values(deps));
   return { runTool, calls, deps };
