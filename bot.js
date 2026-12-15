@@ -32,7 +32,7 @@ import { bankrAgent, createBankrThreads, bankrSwapAndDrop } from './bankr.js';
 import { resolveRecipientsToWallets } from './recipients.js';
 import { createMcpRegistry, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
-import { createSecretBox } from './secrets.js';
+import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
 import { createRepeatGuard } from './repeat-guard.js';
 import { solanaFeeCheck, solanaFailHint, balanceChain, formatBalance } from './wallet-balance.js';
@@ -87,7 +87,6 @@ const {
 // per explicit request, so tool-call behavior may be less reliable than Claude/GPT/Gemini.
 const NOUS_API_BASE_URL = 'https://inference-api.nousresearch.com/v1';
 
-const REQUIRE_USER_LLM = REQUIRE_USER_LLM_KEY === 'true';
 
 if (!TELEGRAM_TOKEN) throw new Error('TELEGRAM_TOKEN is required');
 if (!ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is required');
@@ -264,12 +263,22 @@ const SYSTEM_PROMPT = BASE_SYSTEM_PROMPT + defaultChainPrompt(DEFAULT_CHAIN_INFO
 // ("no key") with a log line, never as ciphertext sent upstream as a key.
 const secretBox = createSecretBox(MASTER_ENCRYPTION_KEY);
 const encKey = secretBox.enabled;
-const encrypt = (plaintext) => secretBox.encrypt(plaintext);
+// User keys are never saved unencrypted: every command that stores one checks
+// encKey first and replies NO_MASTER_KEY_REPLY. This throw backs that up.
+const encrypt = (plaintext) => {
+  if (!encKey) throw new Error('refusing to store a key: MASTER_ENCRYPTION_KEY is not set');
+  return secretBox.encrypt(plaintext);
+};
 const decrypt = (stored) => secretBox.decrypt(stored);
 
 // ─── Database ─────────────────────────────────────────────────────────────────
 
 const db = new DatabaseSync('./users.db');
+// Wait for a lock rather than failing (a second process on the same file), and
+// zero the bytes of overwritten or deleted values so an old key or a /revoke'd
+// one doesn't linger in the file.
+db.exec('PRAGMA busy_timeout = 5000');
+db.exec('PRAGMA secure_delete = ON');
 db.exec(`CREATE TABLE IF NOT EXISTS user_keys (
   telegram_id   TEXT PRIMARY KEY,
   api_key       TEXT NOT NULL DEFAULT '',
@@ -457,6 +466,25 @@ function deleteUserApiKey(telegramId) {
 // Bankr Agent API keys — per user, encrypted like the Quidli key. A Bankr key
 // controls a wallet that can trade, so it is never shared across users.
 try { db.exec(`ALTER TABLE user_keys ADD COLUMN bankr_api_key TEXT`); } catch { }
+
+// Keys saved before MASTER_ENCRYPTION_KEY was set are still plaintext; encrypt
+// them now rather than waiting for each user to link again.
+if (encKey) {
+  // A failure here must not stop the bot: the keys stay readable as before and
+  // the next start tries again.
+  try {
+    const fixed = encryptPlaintextKeys(db, secretBox, [
+      { table: 'user_keys', column: 'api_key' },
+      { table: 'user_keys', column: 'bankr_api_key' },
+      { table: 'user_keys', column: 'minds_api_key' },
+      { table: 'user_keys', column: 'llm_api_key' },
+      { table: 'user_llm_keys', column: 'api_key' },
+    ]);
+    if (fixed) console.log(`[keys] encrypted ${fixed} key(s) that were stored before MASTER_ENCRYPTION_KEY was set`);
+  } catch (err) {
+    console.error(`[keys] ⚠️  could not encrypt older plaintext keys (${err.message}); will retry on next start`);
+  }
+}
 
 function getUserBankrKey(userId) {
   const row = db.prepare('SELECT bankr_api_key FROM user_keys WHERE telegram_id = ?').get(String(userId));
@@ -2519,19 +2547,36 @@ const scrubNote = (scrubbed) => scrubbed
   ? '\n\n🧹 I deleted your message so the key isn\'t left in this chat.'
   : '\n\n⚠️ Couldn\'t delete your message — delete it yourself so the key isn\'t left in this chat.';
 
+// No master key: save nothing and say why. Every key command deletes the
+// message as soon as it sees a key, before any check that can fail, and passes
+// the result here.
+const refuseUnencrypted = (ctx, scrubbed) => ctx.reply(NO_MASTER_KEY_REPLY + scrubNote(scrubbed)).catch(() => {});
+
+// A key command in a group: the key is visible to everyone there. Delete it if
+// the bot is an admin, and send the user to a DM either way.
+async function refuseInGroup(ctx, command) {
+  const hasArg = ctx.message.text.trim().split(/\s+/).length > 1;
+  if (!hasArg) return ctx.reply(`DM me ${command} <key> — never post a key in a group.`).catch(() => {});
+  const scrubbed = await scrubCredentialMessage(ctx);
+  return ctx.reply(`DM me ${command} <key> — never post a key in a group.` +
+    (scrubbed ? ' (Deleted your message.)' : ' I couldn\'t delete it — delete it yourself and replace the key.')).catch(() => {});
+}
+
 tg.command('connect', async (ctx) => {
-  if (ctx.chat.type !== 'private') return;
+  if (ctx.chat.type !== 'private') return refuseInGroup(ctx, '/connect');
   const apiKey = ctx.message.text.replace('/connect', '').trim();
   if (!apiKey) {
     return ctx.reply('Usage: /connect <your-api-key>\nGet a key at https://connect.quid.li');
   }
-  setUserApiKey(ctx.from.id, apiKey);
   const scrubbed = await scrubCredentialMessage(ctx);
+  if (!encKey) return refuseUnencrypted(ctx, scrubbed);
+  setUserApiKey(ctx.from.id, apiKey);
   // Awaited so the guardrail question below arrives after this, not before.
   await ctx.reply(
     '✅ Connected! Drops will now use your Smart Send wallet.\n\n' +
-    '⚠️ Your API key is stored encrypted and only has access to your Smart Send balance — not your main wallet. ' +
-    'DM /revoke anytime to disconnect.' + scrubNote(scrubbed)
+    '⚠️ Your API key only has access to your Smart Send balance — not your main wallet. ' +
+    'DM /revoke anytime to disconnect, and you can revoke the key itself at connect.quid.li.\n\n' +
+    HOST_ACCESS_NOTE + scrubNote(scrubbed)
   ).catch(() => {});
   // First setup: ask once. Someone reconnecting keeps what they chose.
   const guard = getSendGuard(ctx.from.id);
@@ -2600,7 +2645,7 @@ tg.command('revoke', async (ctx) => {
 });
 
 tg.command('minds', async (ctx) => {
-  if (ctx.chat.type !== 'private') return;
+  if (ctx.chat.type !== 'private') return refuseInGroup(ctx, '/minds');
   const apiKey = ctx.message.text.replace('/minds', '').trim().split(/\s+/)[0];
 
   if (!apiKey) {
@@ -2611,6 +2656,8 @@ tg.command('minds', async (ctx) => {
       'Get a Builder API key at https://build.hellominds.ai/console'
     );
   }
+  const scrubbed = await scrubCredentialMessage(ctx);
+  if (!encKey) return refuseUnencrypted(ctx, scrubbed);
 
   try {
     const client = createMindsClient({ builderApiKey: apiKey });
@@ -2618,7 +2665,7 @@ tg.command('minds', async (ctx) => {
     const enabled = minds.filter((m) => m.isEnabled);
 
     if (enabled.length === 0) {
-      return ctx.reply('❌ No enabled Minds found on your account. Visit https://build.hellominds.ai to set one up.');
+      return ctx.reply('❌ No enabled Minds found on your account. Visit https://build.hellominds.ai to set one up.' + scrubNote(scrubbed));
     }
 
     // Keep the builder key where it already lives — one key covers every Mind.
@@ -2671,7 +2718,6 @@ tg.command('minds', async (ctx) => {
     }
 
     const disabled = minds.filter((m) => !m.isEnabled);
-    const scrubbed = await scrubCredentialMessage(ctx);
     await refreshAgentCommands(ctx);
 
     const lines = registered.map((r) => `/${r.name} — ${r.label}`).join('\n');
@@ -2680,11 +2726,11 @@ tg.command('minds', async (ctx) => {
       (disabled.length ? `Skipped ${disabled.length} disabled: ${disabled.map((m) => m.name).join(', ')}\n` : '') +
       (skipped.length ? `⚠️ Couldn't connect: ${skipped.join('; ')}\n` : '') +
       `\nTalk to one by name, e.g. /${registered[0]?.name ?? 'yourmind'} what's on today\n` +
-      'Rename with /agent rename <old> <new> · see all with /agents' +
-      scrubNote(scrubbed)
+      'Rename with /agent rename <old> <new> · see all with /agents\n\n' +
+      HOST_ACCESS_NOTE + scrubNote(scrubbed)
     );
   } catch (err) {
-    ctx.reply(`❌ Failed to connect: ${err.message}`);
+    ctx.reply(`❌ Failed to connect: ${err.message}` + scrubNote(scrubbed));
   }
 });
 
@@ -2719,7 +2765,11 @@ tg.command('agents', async (ctx) => {
 });
 
 tg.command('agent', async (ctx) => {
-  if (ctx.chat.type !== 'private') return;
+  if (ctx.chat.type !== 'private') {
+    // Only `endpoint` carries a key; other /agent subcommands stay DM-only and silent.
+    if (/^\/agent(@\S+)?\s+endpoint\s/i.test(ctx.message.text)) return refuseInGroup(ctx, '/agent endpoint <name> <url>');
+    return;
+  }
   const parts = ctx.message.text.replace(/^\/agent(@\S+)?/, '').trim().split(/\s+/).filter(Boolean);
   const sub = (parts[0] ?? '').toLowerCase();
   const usage =
@@ -2815,7 +2865,9 @@ tg.command('agent', async (ctx) => {
         'Your message is deleted straight after so the key isn\'t left in this chat.'
       );
     }
-    if (RESERVED_AGENT_NAMES.has(name)) return ctx.reply(`"${name}" is a bot command — pick another name.`);
+    const scrubbed = await scrubCredentialMessage(ctx);
+    if (RESERVED_AGENT_NAMES.has(name)) return ctx.reply(`"${name}" is a bot command — pick another name.` + scrubNote(scrubbed));
+    if (!encKey) return refuseUnencrypted(ctx, scrubbed);
     const twin = listAgents(ctx.from.id).find((a) => a.base_url === url && a.agent_name !== name);
     // The bearer token goes through the same encrypted store as every other key —
     // never into user_agents, which is plaintext. Only the (non-secret) session
@@ -2827,7 +2879,6 @@ tg.command('agent', async (ctx) => {
         ? JSON.parse(getAgent(ctx.from.id, name).headers)['X-Hermes-Session-Key']
         : mintSessionKey(ctx.from.id) }),
     });
-    const scrubbed = await scrubCredentialMessage(ctx);
     await refreshAgentCommands(ctx);
     return ctx.reply(
       `✅ /${name} points at your agent server.` +
@@ -2863,7 +2914,7 @@ tg.action(/^agentnew:([a-z0-9_]{1,32}):([a-z]+)$/, async (ctx) => {
 });
 
 tg.command('llm', async (ctx) => {
-  if (ctx.chat.type !== 'private') return;
+  if (ctx.chat.type !== 'private') return refuseInGroup(ctx, '/llm');
   const parts = ctx.message.text.replace('/llm', '').trim().split(/\s+/);
   // 'nous' is the name users see (/nous, "switch to nous"); 'hermes' remains the
   // stored id and keeps working for anyone who learned it that way.
@@ -2887,14 +2938,17 @@ tg.command('llm', async (ctx) => {
       '  /llm nous <key> [model]\n' +
       '  Example: /llm nous sk-... tencent/hy4-flash:free  (free tier)\n' +
       '  Nous Portal proxies 200+ models — see portal.nousresearch.com/info\n\n' +
-      'Your key is stored encrypted and used instead of the host key. DM /llm_remove to disconnect.'
+      'Your key is stored encrypted and used instead of the host key. DM /llm_remove to disconnect.\n' +
+      'Tip: set a spending limit on the key with your provider.'
     );
   }
 
+  const scrubbed = await scrubCredentialMessage(ctx);
   if (!['anthropic', 'gemini', 'openai', 'openrouter', 'hermes'].includes(provider)) {
-    return ctx.reply('Unknown provider. Use: anthropic, gemini, openai, openrouter, or nous');
+    return ctx.reply('Unknown provider. Use: anthropic, gemini, openai, openrouter, or nous' + scrubNote(scrubbed));
   }
 
+  if (!encKey) return refuseUnencrypted(ctx, scrubbed);
   setUserLlmKey(ctx.from.id, provider, apiKey, model);
   const modelNote = provider === 'openrouter' ? ` (model: ${model || 'openai/gpt-4o'})`
     : provider === 'hermes' ? ` (model: ${model || NOUS_MODEL})`
@@ -2904,27 +2958,29 @@ tg.command('llm', async (ctx) => {
     `✅ Connected your ${providerLabel(provider)} key${modelNote}.\n\n` +
     `This applies wherever a chat is running on ${providerLabel(provider)}. If a chat is on a different ` +
     `provider, say "switch to ${shown}" there first — then it'll run on your own credits.\n\n` +
-    '⚠️ Your key is stored encrypted. DM /llm_remove anytime to disconnect.'
-  );
+    'DM /llm_remove anytime to disconnect. Tip: set a spending limit on this key with your provider, ' +
+    'so a leaked key can only cost so much.\n\n' +
+    HOST_ACCESS_NOTE + scrubNote(scrubbed)
+  ).catch(() => {});
 });
 
 tg.command('bankr', async (ctx) => {
-  if (ctx.chat.type !== 'private') {
-    const scrubbed = ctx.message.text.trim().split(/\s+/).length > 1 ? await scrubCredentialMessage(ctx) : false;
-    return ctx.reply('DM me /bankr <key> — never post a Bankr key in a group.' + (scrubbed ? ' (Deleted your message.)' : ''));
-  }
+  if (ctx.chat.type !== 'private') return refuseInGroup(ctx, '/bankr');
   const apiKey = ctx.message.text.replace(/^\/bankr(@\w+)?[\s:=]*/, '').trim().split(/\s+/)[0] ?? '';
   if (!apiKey) {
     const linked = !!getUserBankrKey(ctx.from.id);
     return ctx.reply((linked ? '✅ Your Bankr key is linked.' : 'No Bankr key linked yet.')
       + '\nTo set or replace it: /bankr <your-bankr-api-key>\nCreate one at https://bankr.bot/api — Agent API and Wallet API on, Read Only off.');
   }
+  const scrubbed = await scrubCredentialMessage(ctx);
+  if (!encKey) return refuseUnencrypted(ctx, scrubbed);
   setUserBankrKey(ctx.from.id, apiKey);
   console.log(`[bankr] key linked for ${ctx.from.id}`);
-  const scrubbed = await scrubCredentialMessage(ctx);
   ctx.reply(
     '✅ Bankr linked. I can now trade and check balances on your Bankr wallet when you ask.\n\n' +
-    '⚠️ This key controls your Bankr wallet — keep only what you\'re comfortable with there. DM /bankr_remove anytime to unlink.' + scrubNote(scrubbed)
+    '⚠️ This key controls your Bankr wallet — keep only what you\'re comfortable with there. DM /bankr_remove anytime to unlink, ' +
+    'and revoke the key at bankr.bot/api if you stop using this bot.\n\n' +
+    HOST_ACCESS_NOTE + scrubNote(scrubbed)
   );
 });
 
@@ -3634,9 +3690,12 @@ async function handleChatMessage(ctx) {
         return;
       }
     } else {
-      // anthropic (default). BYOLLM users without an Anthropic key but with an
-      // OpenRouter key get Claude routed through OpenRouter on their own credits.
-      if (REQUIRE_USER_LLM && !isOwner && !anthKey && orKey) {
+      // anthropic (default). Someone who may not use the host's key, with no
+      // Anthropic key of their own but an OpenRouter one, gets Claude through
+      // OpenRouter on their own credits. The host-key gate above lets them through
+      // on the OpenRouter key alone, so this must not depend on REQUIRE_USER_LLM_KEY:
+      // it did, and with that unset they ran on the host's ANTHROPIC_API_KEY.
+      if (!anthKey && orKey && !mayUseHostKey(senderId, username)) {
         accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
           baseURL: 'https://openrouter.ai/api/v1',
           model: OPENROUTER_CLAUDE_SLUG,
@@ -3731,7 +3790,7 @@ tg.launch({
   console.log(`   Minds: per-user keys (DM /minds <key> to register)`);
   console.log(`   Quidli: ${QUIDLI_API_KEY ? 'API key' : 'x402 payments'}`);
   console.log(`   Bankr: per-user keys (DM /bankr <key>)${BANKR_API_KEY ? ' + owner host key' : ''}`);
-  console.log(`   Key storage: ${encKey ? 'encrypted (AES-256-GCM)' : '⚠️  plaintext — set MASTER_ENCRYPTION_KEY to encrypt'}`);
+  console.log(`   Key storage: ${encKey ? 'encrypted (AES-256-GCM)' : '⚠️  OFF — MASTER_ENCRYPTION_KEY is not set, so users cannot link keys. See README, "Securing your bot"'}`);
   loadPendingDrops();
   loadPendingClaims();
   // Additive and non-blocking — a failure here leaves the hardcoded tools intact.
