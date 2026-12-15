@@ -82,7 +82,7 @@ cp .env.example .env
 | `TELEGRAM_TOKEN` | ✅ | Bot token from @BotFather |
 | `ANTHROPIC_API_KEY` | ✅ | API key from [console.anthropic.com](https://console.anthropic.com) |
 | `QUIDLI_API_KEY` | ✅ | API key from [connect.quid.li](https://connect.quid.li) |
-| `MASTER_ENCRYPTION_KEY` | ✅ | 64 hex chars (32 bytes) — encrypts stored user API keys. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
+| `MASTER_ENCRYPTION_KEY` | ✅ | A random secret you generate (not a Quidli key): 64 hex chars that encrypt the keys your users link. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Without it the bot runs, but users can't link keys. Back it up — see [Securing your bot](#securing-your-bot) |
 | `BOT_OWNER_ID` | ✅* | Your Telegram user ID. Grants you the host Quidli wallet without `/connect`, **and** is the only account that can use the host's LLM keys by default. Leave it unset and nobody can — every user must bring their own key. Find it by messaging [@userinfobot](https://t.me/userinfobot). |
 | `BANKR_API_KEY` | — | Your own [Bankr](https://bankr.bot/api) key, used only by `BOT_OWNER_ID`. Everyone else links their own with `/bankr <key>`. Needed for swaps and market questions; the bot runs without it, minus those ([details](#bankr--swaps-and-market-data)) |
 | `BRAVE_SEARCH_API_KEY` | — | From [brave.com/search/api](https://brave.com/search/api) — required for web search and conditional drops |
@@ -145,6 +145,36 @@ rather than `[SIGKILL]`.
 Stored keys that can't be decrypted (for example after `MASTER_ENCRYPTION_KEY` changed) are
 treated as missing and logged once as `[keys] ⚠️  a stored key … could not be read` — they are
 never sent upstream as a key. A malformed `MASTER_ENCRYPTION_KEY` stops the bot at startup.
+
+## Securing your bot
+
+Your users link their own keys to your bot (`/connect`, `/bankr`, `/llm`, `/minds`, `/agent endpoint`). You are holding them for them, so set this up before you invite anyone.
+
+**Set `MASTER_ENCRYPTION_KEY` first.** It's a random secret you generate; it isn't issued by Quidli and isn't your `QUIDLI_API_KEY`. Without it the bot won't store user keys at all: it tells the user why and saves nothing. If you add it to a bot that already stored keys without it (older versions did), the next start encrypts them and logs `[keys] encrypted N key(s) that were stored before MASTER_ENCRYPTION_KEY was set`.
+
+**Check it's on.** The startup log says `Key storage: encrypted (AES-256-GCM)`. `OFF` means the master key isn't set.
+
+**You can read your users' keys.** Encryption protects them from anyone who gets the database without the master key. It can't protect them from you, or from anyone who gets into the machine, because the bot needs the real key to act for the user. The bot tells users this when they link a key, and suggests they only link keys to bots they trust.
+
+**Look after the master key.**
+- Keep a copy somewhere other than this machine, such as a password manager. If it's lost or changed, every stored key becomes unreadable and users have to link theirs again.
+- Never back it up together with `users.db`: the two together are your users' keys in plain text. Whole-disk backups (Time Machine, iCloud, VPS snapshots) include both, so treat those backups as sensitive.
+- Run `chmod 600 .env users.db` so other accounts on the machine can't read them.
+- `.env` and `users.db` are gitignored. Keep it that way; this repo is public.
+
+**Chat history.** In a DM, the bot deletes the message that carried a key as soon as it has read it. A key command posted in a group is refused and deleted if the bot is an admin there; otherwise the user is told to delete it and replace the key.
+
+**If the machine or `.env` may be compromised**
+1. Stop the bot: `pm2 stop telecentaur`.
+2. Replace your own keys in `.env`: the bot token, `QUIDLI_API_KEY`, `BANKR_API_KEY` and any LLM keys.
+3. Tell your users to revoke the keys they linked and make new ones: Quidli at connect.quid.li, Bankr at bankr.bot/api, LLM keys with their provider.
+4. Generate a new `MASTER_ENCRYPTION_KEY`. Keys stored under the old one become unreadable, so users link their new keys again.
+5. Start the bot again.
+
+**Tips to pass on to your users.** The bot already mentions some of these when a key is linked.
+- **Bankr:** restrict the key to your server's public IP address at bankr.bot/api, so a stolen key doesn't work anywhere else. Give users the IP to use.
+- **LLM keys:** set a spending limit with the provider.
+- **Wallets:** keep only what they're comfortable with in the Smart Send and Bankr wallets these keys control.
 
 ## Per-user API keys
 
