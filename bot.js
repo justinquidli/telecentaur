@@ -30,7 +30,7 @@ import {
 import { formatReplyContext } from './reply-context.js';
 import { bankrAgent, createBankrThreads, bankrSwapAndDrop } from './bankr.js';
 import { resolveRecipientsToWallets } from './recipients.js';
-import { createMcpRegistry, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
+import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
@@ -140,7 +140,7 @@ You are TeleCentaur, a Telegram bot that sends crypto tokens to people using Qui
 
 ## Sending tokens (connect_drop)
 - Pass people straight to connect_drop as recipients — Connect resolves them to the right wallet for the chain and creates one if they don't have one yet. You don't need connect_lookup first. If the result still says "processing", Connect is setting up the recipient's wallet and nothing was sent: tell the user to ask again in a minute.
-- Email, phone, Twitter/X, and Farcaster recipients: connect_lookup auto-generates a wallet for them even if they've never used Quidli before — it works for ANY real, existing account on these platforms, not just ones already linked to Quidli. The first call often returns status "processing" — call connect_lookup again with the same identical payload (wait ~2s between tries, up to 5 tries) until it returns "completed". Each retry is a real tool round, so do not exceed 5. This is expected and means a wallet is being created; do not give up early.
+- Which platforms a recipient can be on, and how to write each one (id or username), is in the connect_drop and connect_lookup tool descriptions — read them there; they are kept current and this prompt is not. connect_lookup can create a wallet for someone who has never used Quidli. The first call often returns status "processing" — call connect_lookup again with the same identical payload (wait ~2s between tries, up to 5 tries) until it returns "completed". Each retry is a real tool round, so do not exceed 5. This is expected and means a wallet is being created; do not give up early.
 - Telegram recipients are different: Telegram's platform does not allow looking up an arbitrary @username unless that person has already interacted with a bot, or Quidli already has their numeric Telegram ID some other way. This means a raw Telegram @username with no prior bot interaction will fail immediately (status "completed" with them in "failed") even if it's a real, famous account — this is NOT something retrying will fix.
 - For Telegram usernames specifically: ALWAYS call resolve_telegram_username FIRST before connect_lookup/connect_drop. It checks every chat this bot has seen them post in and returns their numeric ID if found — use that ID (not the username) for connect_lookup and connect_drop.
 - If resolve_telegram_username finds nothing AND connect_lookup/connect_drop confirms the username can't be resolved: do NOT just tell the user to wait around. Call create_pending_claim with the recipient's username and the drop details instead. This returns a one-tap claim link. If you're in a group chat, the tool automatically posts the link directly, tagging the recipient — just tell the requester it's done, no need to forward anything. If you're in a DM, the bot has no way to reach the recipient directly, so tell the requester to forward the link themselves. Either way, once the recipient taps it, their wallet resolves and the drop executes automatically — no further action needed from anyone after that tap. Always prefer offering this claim link over saying "ask them to connect" or "ask them to message me" — it's faster and requires only one tap from the recipient.
@@ -150,20 +150,15 @@ You are TeleCentaur, a Telegram bot that sends crypto tokens to people using Qui
 - If a send repeats one that just went through (same person, amount and token), don't ask whether to send again: call connect_drop as asked. The bot holds a repeat itself and posts the details with a /confirm code, so the user confirms once. Just say it's waiting for their confirmation.
 - Never reuse a token contract address across chains. The USDC address on Base is not USDC anywhere else.
 - After success, show the explorer link the drop tool returns (explorerUrl). Do not construct one yourself — it differs per chain, and a link you invent will be stripped before the user sees it.
-- If create_pending_claim also fails (no Quidli key connected), tell the user exactly that — ask if they have the person's numeric Telegram ID, or offer to send via email/phone/Twitter/Farcaster instead if available, or have the person connect at https://connect.quid.li (the ONLY correct URL — never invent or guess a different domain).
+- If create_pending_claim also fails (no Quidli key connected), tell the user exactly that — ask if they have the person's numeric Telegram ID, or offer to send to another of their accounts on a platform connect_drop accepts, or have the person connect at https://connect.quid.li (the ONLY correct URL — never invent or guess a different domain).
 - Use EXACTLY one of "id" or "username" per recipient, never both.
 
 ## Looking up wallets (connect_lookup)
-Call connect_lookup when the user asks for a wallet address. It is not needed before connect_drop. It returns the full response — status, results, and failed — so when some recipients land in "failed", say which ones by name rather than reporting a blanket failure. For email/phone/Twitter/Farcaster, keep retrying while status is "processing" — it's actively generating a wallet, and will succeed even for people who've never used Quidli. For Telegram usernames, an immediate "completed" + "failed" response is final unless you have their numeric ID instead.
+Call connect_lookup when the user asks for a wallet address. It is not needed before connect_drop. It returns the full response — status, results, and failed — so when some recipients land in "failed", say which ones by name rather than reporting a blanket failure. Keep retrying while status is "processing" — it's actively generating a wallet, and will succeed even for people who've never used Quidli. For Telegram usernames, an immediate "completed" + "failed" response is final unless you have their numeric ID instead.
 
-Supported identity types: discord, farcaster, twitter, telegram, email, github, linkedin, phone.
 
 When a lookup fails, work through ALL available identifiers before giving up:
-1. If a Telegram username is mentioned, try { type: "telegram", username: "<handle>" }
-2. If a Twitter/X handle is mentioned, try { type: "twitter", username: "<handle>" }
-3. If a Farcaster handle is mentioned, try { type: "farcaster", username: "<handle>" }
-4. If an email is mentioned, try { type: "email", id: "<email>" }
-5. If a Discord ID/username is known, try { type: "discord", id: "<id>" }
+- Try every identifier the user gave for the person (a Telegram, X, Farcaster or Bluesky handle, an email, a Discord ID, …), one at a time, written the way the connect_lookup description says for that platform.
 Only after exhausting all available identifiers, tell the user the person isn't in the Quidli registry yet.
 
 ## Looking up linked accounts (connect_lookup_exposed)
@@ -213,7 +208,7 @@ Every swap, buy or sell goes through bankr_swap_and_drop — including "swap 5 U
 - Key commands (/bankr) are handled by the bot directly and are never shown to you, so you can't see whether a key was sent. Never ask anyone to paste a key into the conversation, and never suggest posting a key in a group — keys go in a DM to the bot only. If the user says they linked it, just call the Bankr tool — its result says whether a key is linked. A bare /bankr in DM shows the user their link status.
 Bankr is a separate crypto agent with its own wallet per user. Use bankr_agent for market questions (token prices, research, contract addresses) and the user's Bankr wallet balance. It needs the user's own Bankr key (DM /bankr <key>); if it says none is linked, tell them how.
 - Quidli Connect (connect_drop) and Bankr are separate wallets. "My balance" means Connect unless the user says Bankr.
-- Swaps never go through bankr_agent — use bankr_swap_and_drop. For PAYING people, prefer connect_drop: Connect reaches anyone (email, Discord, GitHub, Telegram, X, Farcaster) and creates a wallet if needed. Bankr can only pay recipients who already have a Bankr account and fails otherwise. Use Bankr for a transfer only when the user asks for Bankr explicitly or gives a wallet address and wants it sent from their Bankr wallet.
+- Swaps never go through bankr_agent — use bankr_swap_and_drop. For PAYING people, prefer connect_drop: Connect reaches anyone on the platforms connect_drop lists and creates a wallet if needed. Bankr can only pay recipients who already have a Bankr account and fails otherwise. Use Bankr for a transfer only when the user asks for Bankr explicitly or gives a wallet address and wants it sent from their Bankr wallet.
 - To swap and then send the result to people, use bankr_swap_and_drop instead of chaining tools yourself.
 - One clear instruction per call with explicit amounts, token and chain. Bankr has a $0.05 minimum transfer.
 - If the result status is still_running, the job may still execute: say so and do NOT call bankr_agent again for the same thing.
@@ -1107,27 +1102,29 @@ function quidliDrop(args, apiKey) {
 // Scheduled and conditional drops, watchers, claims and swap-and-send send
 // through Connect's MCP connect_drop. Recipients go as given; Connect resolves
 // them for the chain.
-async function quidliDropOnce({ recipients, amountInWeiPerRecipient, chainId = DEFAULT_CHAIN_ID, tokenContract }, apiKey = QUIDLI_API_KEY) {
+// Every connect_drop field the stored arguments carry is forwarded (trustFilter,
+// tokenStandard, …), limited to the fields Connect currently accepts.
+async function quidliDropOnce(args, apiKey = QUIDLI_API_KEY) {
   if (!apiKey) {
     throw new Error('No Quidli API key available for this drop. Link your Connect key, or ask the bot owner to configure a host key.');
   }
+  const chainId = args?.chainId ?? DEFAULT_CHAIN_ID;
   const body = JSON.parse(await mcpCallTool('connect_drop', {
-    idempotencyKey: crypto.randomUUID(), chainId, tokenContract, amountInWeiPerRecipient, recipients,
+    ...toolSchemaSync.pick(args), chainId, idempotencyKey: crypto.randomUUID(),
   }, apiKey));
   return { ...body, explorerUrl: explorerTxUrl(chainId, body?.transferHash) };
 }
 
 // ─── Tools ────────────────────────────────────────────────────────────────────
 
+// Placeholder until Connect's tool list arrives: the real recipient schema
+// (which platforms, which fields) is copied from connect_drop
+// at startup and on every refresh — see toolSchemaSync. Never list platforms here.
 const RECIPIENT_SCHEMA = {
   type: 'object',
   properties: {
-    type: {
-      type: 'string',
-      enum: ['discord', 'email', 'phone', 'twitter', 'telegram', 'farcaster', 'github', 'linkedin', 'slack', 'wallet'],
-      description: 'The social platform type, or "wallet" with id set to an EVM address',
-    },
-    id: { type: 'string', description: 'Numeric user ID on that platform. Use EITHER id OR username, never both.' },
+    type: { type: 'string', description: 'A platform connect_drop accepts, or "wallet".' },
+    id: { type: 'string', description: 'ID on that platform. Use EITHER id OR username, never both.' },
     username: { type: 'string', description: 'Handle/username. Use EITHER id OR username, never both.' },
   },
   required: ['type'],
@@ -1390,7 +1387,7 @@ const tools = [
   },
   {
     name: TRUST_BATCH_TOOL,
-    description: `Trust several people at once — a list, a group, "everyone here" — behind ONE confirmation. Use this instead of calling connect_trust_create once per person whenever more than one person is involved. Each person still gets their own onchain attestation on Base. The user confirms the whole list with a single /confirm code; nothing is written before that. At most ${TRUST_BATCH_MAX} people per call. For "everyone in this chat", get the list with telegram_get_chat_members first and use each member's Telegram ID.`,
+    description: `Trust several people at once — a list, a group, "everyone here" — behind ONE confirmation. Use this instead of calling connect_trust_create once per person whenever more than one person is involved. All of them are attested in a single transaction on Base. The user confirms the whole list with a single /confirm code; nothing is written before that. At most ${TRUST_BATCH_MAX} people per call. For "everyone in this chat", get the list with telegram_get_chat_members first and use each member's Telegram ID.`,
     input_schema: {
       type: 'object',
       properties: {
@@ -1400,7 +1397,7 @@ const tools = [
           items: {
             type: 'object',
             properties: {
-              type: { type: 'string', enum: ['email', 'phone', 'telegram', 'discord', 'farcaster', 'twitter', 'github', 'linkedin', 'slack', 'wallet', 'username'] },
+              type: { type: 'string', description: 'A platform connect_trust_create accepts, "wallet" or "username".' },
               id: { type: 'string' },
               username: { type: 'string' },
             },
@@ -1471,7 +1468,22 @@ const tools = [
   },
 ];
 
-const mcpRegistry = createMcpRegistry({ tools, listTools: () => mcpRpc('tools/list', {}, QUIDLI_API_KEY) });
+// The bot's own tools that end in a Connect call take their recipient types and
+// send options from Connect's live schema (see createToolSchemaSync).
+const toolSchemaSync = createToolSchemaSync({
+  tools,
+  links: [
+    { tool: 'schedule_drop', from: 'connect_drop' },
+    { tool: 'conditional_drop', from: 'connect_drop' },
+    // The bot picks these recipients itself, so it can't add the per-recipient
+    // tokenId an NFT send needs.
+    { tool: 'create_watcher', from: 'connect_drop', omit: ['recipients', 'tokenStandard'], require: ['amountInWeiPerRecipient'] },
+    { tool: 'create_pending_claim', from: 'connect_drop', omit: ['recipients', 'tokenStandard'], require: ['amountInWeiPerRecipient'] },
+    { tool: 'bankr_swap_and_drop', from: 'connect_drop', only: ['recipients'], optional: ['recipients'] },
+    { tool: TRUST_BATCH_TOOL, from: 'connect_trust_create', only: ['to'], rename: { to: 'targets' } },
+  ],
+});
+const mcpRegistry = createMcpRegistry({ tools, listTools: () => mcpRpc('tools/list', {}, QUIDLI_API_KEY), onChange: toolSchemaSync.sync });
 const mcpToolNames = mcpRegistry.names;
 
 function registerMcpTools() {
@@ -1614,33 +1626,20 @@ async function runTool(name, input, {
       heldNotices?.push(describeHeldAction({ code: held.code, tool: name, input }));
       return heldToolResult(held.code, name);
     }
-    // Confirmed: one attestation per person, one at a time, so a failure part
-    // way through leaves a clear record of who was and wasn't trusted.
-    const results = [];
-    for (const to of input.targets) {
-      try {
-        const out = String(await mcpCallTool('connect_trust_create', {
-          to, level: Number(input.level),
-          ...(input.context ? { context: String(input.context) } : {}),
-          ...(input.expiresIn ? { expiresIn: Number(input.expiresIn) } : {}),
-        }, keyToUse));
-        const status = Number(out.match(/"httpStatus":\s*(\d+)/)?.[1] ?? 200);
-        results.push(status < 400 ? { to, ok: true } : { to, ok: false, error: out.slice(0, 200) });
-      } catch (err) {
-        results.push({ to, ok: false, error: String(err?.message ?? err).slice(0, 200) });
-      }
+    // Confirmed: Connect attests the whole list in one transaction.
+    let out;
+    try {
+      out = String(await mcpCallTool('connect_trust_create', {
+        to: input.targets, level: Number(input.level),
+        ...(input.context ? { context: String(input.context) } : {}),
+        ...(input.expiresIn ? { expiresIn: Number(input.expiresIn) } : {}),
+      }, keyToUse));
+    } catch (err) {
+      out = JSON.stringify({ httpStatus: 500, error: String(err?.message ?? err) });
     }
-    const ok = results.filter((r) => r.ok);
-    const failed = results.filter((r) => !r.ok);
-    const who = (t) => `${t.type}:${t.id ?? t.username}`;
-    console.log(`[trust_many] ${ok.length}/${results.length} ok sender=${senderId}`);
-    return JSON.stringify({
-      success: failed.length === 0,
-      trusted: ok.length,
-      total: results.length,
-      failed: failed.map((r) => ({ to: who(r.to), error: r.error })),
-      message: `Trusted ${ok.length} of ${results.length}` + (failed.length ? `. Failed: ${failed.map((r) => who(r.to)).join(', ')}` : '.'),
-    });
+    const outcome = trustBatchOutcome(input.targets, out);
+    console.log(`[trust_many] ${outcome.trusted ?? '?'}/${outcome.total} ok sender=${senderId}`);
+    return JSON.stringify(outcome);
   }
 
   if (MCP_CONFIRM_TOOLS.has(name) && mcpToolNames.has(name) && !confirmed) {
@@ -1839,7 +1838,8 @@ async function runTool(name, input, {
     const keyToUse = senderApiKey || (isOwner ? QUIDLI_API_KEY : null);
     if (!keyToUse) return JSON.stringify({ error: 'No Quidli API key connected.' });
     const watcherId = crypto.randomUUID();
-    const dropInput = { amountInWeiPerRecipient: input.amountInWeiPerRecipient, tokenContract: input.tokenContract, chainId: input.chainId ?? DEFAULT_CHAIN_ID };
+    const { triggerPhrase: _t, chatId: _c, maxWinners: _m, recipients: _r, tokenStandard: _s, ...dropOptions } = input;
+    const dropInput = { ...dropOptions, chainId: input.chainId ?? DEFAULT_CHAIN_ID };
     db.prepare('INSERT INTO watchers (id, sender_id, chat_id, trigger_phrase, drop_input, max_winners) VALUES (?, ?, ?, ?, ?, ?)')
       .run(watcherId, String(senderId), input.chatId ?? String(currentChatId), input.triggerPhrase, JSON.stringify(dropInput), input.maxWinners ?? 1);
     return JSON.stringify({ success: true, watcherId, message: `Watching for "${input.triggerPhrase}". First person to type it gets the drop.` });
@@ -1896,11 +1896,7 @@ async function runTool(name, input, {
     if (!keyToUse) {
       return JSON.stringify({ error: 'No Quidli API key connected. DM me /connect <your-api-key> to link your account.' });
     }
-    const dropInput = {
-      amountInWeiPerRecipient: input.amountInWeiPerRecipient,
-      tokenContract: input.tokenContract,
-      chainId: input.chainId,
-    };
+    const { recipientUsername: _u, recipients: _r, tokenStandard: _s, ...dropInput } = input;
     const cleanUsername = input.recipientUsername.replace(/^@/, '');
     const claim = createPendingClaim(senderId, currentChatId, cleanUsername, dropInput);
 
