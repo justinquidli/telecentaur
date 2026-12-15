@@ -140,7 +140,10 @@ function describeRecipient(r) {
 export function describeHeldAction({ code, tool, input, reason = 'document' }) {
   const chainId = input.chainId ?? 8453;
   const chain = CHAIN_NAMES[Number(chainId)] ?? `chain ${chainId}`;
-  const amount = formatAmount(input.amountInWeiPerRecipient, input.tokenContract, chainId);
+  const nft = /^erc(721|1155)$/i.test(String(input.tokenStandard ?? ''));
+  const amount = nft
+    ? `NFT${String(input.tokenStandard).toLowerCase() === 'erc1155' ? 's' : ''} from ${String(input.tokenContract ?? '?')}`
+    : formatAmount(input.amountInWeiPerRecipient, input.tokenContract, chainId);
   const lines = [];
 
   const recipients = Array.isArray(input.recipients) ? input.recipients : [];
@@ -182,7 +185,8 @@ export function describeHeldAction({ code, tool, input, reason = 'document' }) {
     lines.push(`Claim link on ${chain}: ${amount} for @${String(input.recipientUsername ?? '?').replace(/^@/, '')}`);
     lines.push('The link is created only after you confirm; it pays out as soon as they tap it (valid 3 days).');
   } else if (tool === 'connect_trust_create') {
-    lines.push(`Trust attestation on Base, signed by your Connect wallet: trust ${describeRecipient(input.to)} at level ${Number(input.level)}/100`);
+    const to = Array.isArray(input.to) ? input.to : [input.to];
+    lines.push(`Trust attestation on Base, signed by your Connect wallet: trust ${to.slice(0, 15).map(describeRecipient).join(', ')}${to.length > 15 ? ` and ${to.length - 15} more` : ''} at level ${Number(input.level)}/100`);
     lines.push(`Context: ${input.context ? `“${String(input.context).slice(0, 64)}”` : 'none'} · Expires: ${input.expiresIn ? `in ${Math.round(Number(input.expiresIn) / 3600)} h` : 'never'}`);
   } else if (tool === 'connect_trust_revoke') {
     lines.push(`Revoke trust on Base, signed by your Connect wallet: ${describeRecipient(input.to)}`);
@@ -262,14 +266,17 @@ export function neutraliseBotRecords(text) {
 }
 
 function summarise({ tool, input }) {
-  if (tool === 'connect_trust_create') return `trust attestation for ${input.to?.type}:${input.to?.id ?? input.to?.username} at level ${input.level}${input.context ? ` in context ${input.context}` : ''}`;
+  if (tool === 'connect_trust_create') return `trust attestation for ${(Array.isArray(input.to) ? input.to : [input.to]).slice(0, 10).map((t) => `${t?.type}:${t?.id ?? t?.username}`).join(', ')} at level ${input.level}${input.context ? ` in context ${input.context}` : ''}`;
   if (tool === TRUST_BATCH_TOOL) return `trust attestations for ${(input.targets ?? []).length} people (${(input.targets ?? []).slice(0, 10).map((t) => `${t?.type}:${t?.id ?? t?.username}`).join(', ')}${(input.targets ?? []).length > 10 ? ', …' : ''}) at level ${input.level}${input.context ? ` in context ${input.context}` : ''}`;
   if (tool === 'connect_trust_revoke') return `trust revocation for ${input.to?.type}:${input.to?.id ?? input.to?.username}${input.context ? ` in context ${input.context}` : ' in every context'}`;
   if (tool === 'bankr_swap_and_drop') return `swap via Bankr of ${input.sellAmount} ${input.sellToken} → ${input.buyToken} (source ${input.source ?? 'connect'}), then ${Array.isArray(input.recipients) && input.recipients.length ? (input.sendAll === true ? `all of it split to ${input.recipients.length} recipients` : `${input.amountPerRecipient} each to ${input.recipients.length} recipients`) : 'kept in Connect'}`;
   if (tool === 'bankr_agent') return `Bankr agent request “${String(input.prompt ?? '').replace(/[\r\n\]]/g, ' ').slice(0, 150)}”`;
   const chainId = input.chainId ?? 8453;
   const chain = CHAIN_NAMES[Number(chainId)] ?? `chain ${chainId}`;
-  const amount = formatAmount(input.amountInWeiPerRecipient, input.tokenContract, chainId);
+  const nft = /^erc(721|1155)$/i.test(String(input.tokenStandard ?? ''));
+  const amount = nft
+    ? `NFT${String(input.tokenStandard).toLowerCase() === 'erc1155' ? 's' : ''} from ${String(input.tokenContract ?? '?')}`
+    : formatAmount(input.amountInWeiPerRecipient, input.tokenContract, chainId);
   const n = Array.isArray(input.recipients) ? input.recipients.length : 0;
   const kind = { connect_drop: 'send', schedule_drop: 'scheduled send', conditional_drop: 'conditional send', create_watcher: 'watcher', create_pending_claim: 'claim link' }[tool] ?? tool;
   const who = n ? `to ${n} recipient${n === 1 ? '' : 's'} (${input.recipients.slice(0, 5).map((r) => `${r.type}:${r.id ?? r.username}`).join(', ')}${n > 5 ? ', …' : ''})` : '';
@@ -381,10 +388,9 @@ export function sendGuardPrompt(cmd, current = null) {
 }
 
 // ─── Trusting several people at once ─────────────────────────────────────────
-// Connect attests one identity per call. trust_many holds a whole list behind
-// ONE confirmation and then calls connect_trust_create for each, so trusting a
-// team is one /confirm instead of one per person. Each is still its own
-// onchain transaction.
+// trust_many holds a whole list behind ONE confirmation, then sends it to
+// connect_trust_create in one call, which attests everyone in one transaction.
+// It stays a bot tool for the checks below and the group lookups that feed it.
 
 export const TRUST_BATCH_TOOL = 'trust_many';
 export const TRUST_BATCH_MAX = 25;

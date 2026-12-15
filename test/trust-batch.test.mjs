@@ -1,6 +1,6 @@
 /**
- * trust_many: trust several people behind ONE /confirm. Connect attests one
- * identity per call, so the bot holds the list and loops on confirm.
+ * trust_many: trust several people behind ONE /confirm. The bot holds the list,
+ * then Connect attests all of them in one connect_trust_create call.
  */
 import { test } from 'node:test';
 import { createRepeatGuard, repeatNote } from '../repeat-guard.js';
@@ -11,7 +11,7 @@ import {
   TRUST_BATCH_TOOL, TRUST_BATCH_MAX, validateTrustBatch, isTrustAction,
   createRecordQueue, createVerifiedLinkStore, formatOutcomeRecord, parseConfirmPayload,
 } from '../held-actions.js';
-import { MCP_CONFIRM_TOOLS, formatToolRecord } from '../connect-mcp.js';
+import { MCP_CONFIRM_TOOLS, formatToolRecord, trustBatchOutcome } from '../connect-mcp.js';
 
 const SRC = readFileSync(new URL('../bot.js', import.meta.url), 'utf8');
 function fnSrc(name) {
@@ -28,9 +28,9 @@ function buildRunTool({ mcp } = {}) {
     MONEY_TOOLS, heldActions: createHeldActionStore(), describeHeldAction, heldToolResult,
     mcpToolNames: new Set(['connect_trust_create', 'connect_trust_revoke']),
     MCP_CONFIRM_TOOLS, shutdown: { stopping: false, track: (p) => p },
-    mcpCallTool: mcp ?? (async (name, input, key) => { calls.push({ name, input, key }); return '{"httpStatus":201,"uid":"0x1"}'; }),
+    mcpCallTool: mcp ?? (async (name, input, key) => { calls.push({ name, input, key }); return JSON.stringify({ results: input.to.map(() => ({ status: 'confirmed', txHash: '0x1' })) }); }),
     mcpFailureReason: () => null, redactConnectMe: (t) => t, _pendingExplorerUrls: [],
-    formatToolRecord,
+    formatToolRecord, trustBatchOutcome,
     explorerTxUrl: () => null, getUserBankrKey: () => null,
     holdReason, sendGuardPrompt, TRUST_BATCH_TOOL, TRUST_BATCH_MAX, validateTrustBatch, isTrustAction,
     getSendGuard: () => 'none', claimSendGuardQuestion: () => false, repeatGuard: createRepeatGuard(), repeatNote, hostKeyOwnerNote: () => '', solanaPreCheck: async () => ({ problem: null, note: null, addr: null }), solanaFailHint: (a) => `low SOL ${a}`, tgNote: (t) => t, 
@@ -60,29 +60,34 @@ test('held whatever the send guardrail says — trust is not a send', async () =
   assert.equal(calls.length, 0);
 });
 
-test('confirmed: one connect_trust_create per person, same level and context, sender key', async () => {
+test('confirmed: the whole list goes to connect_trust_create in one call, with the sender key', async () => {
   const { runTool, calls } = buildRunTool();
   const out = JSON.parse(await runTool(TRUST_BATCH_TOOL, team, { senderId: 42, senderApiKey: 'k', confirmed: true }));
-  assert.equal(calls.length, 3);
-  assert.ok(calls.every((c) => c.name === 'connect_trust_create' && c.key === 'k' && c.input.level === 80 && c.input.context === 'team:quidli'));
-  assert.deepEqual(calls.map((c) => c.input.to), team.targets);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, 'connect_trust_create');
+  assert.equal(calls[0].key, 'k');
+  assert.deepEqual(calls[0].input, { to: team.targets, level: 80, context: 'team:quidli' });
   assert.deepEqual([out.success, out.trusted, out.total], [true, 3, 3]);
 });
 
-test('a failure part way through is reported per person, and the rest still run', async () => {
-  let n = 0;
-  const { runTool } = buildRunTool({ mcp: async () => { n++; if (n === 2) throw new Error('MCP tool error: insufficient gas'); return '{"httpStatus":201}'; } });
+test('per-person results: new, already trusted, and still provisioning', async () => {
+  const { runTool } = buildRunTool({ mcp: async () => JSON.stringify({ results: [
+    { status: 'confirmed', txHash: '0xa', created: true }, { status: 'processing', txHash: null }, { status: 'active', txHash: '0xold' },
+  ] }) });
   const out = JSON.parse(await runTool(TRUST_BATCH_TOOL, team, { senderId: 42, senderApiKey: 'k', confirmed: true }));
-  assert.equal(n, 3);
   assert.deepEqual([out.success, out.trusted, out.total], [false, 2, 3]);
-  assert.equal(out.failed[0].to, 'telegram:2');
-  assert.match(out.failed[0].error, /insufficient gas/);
+  assert.deepEqual(out.stillProvisioning, ['telegram:2']);
+  assert.deepEqual(out.alreadyTrusted, ['github:alice']);
+  assert.match(out.message, /ask again in a minute/);
 });
 
-test('an HTTP error status in the result counts as a failure', async () => {
-  const { runTool } = buildRunTool({ mcp: async () => '{"httpStatus":400,"message":"signer not enrolled"}' });
-  const out = JSON.parse(await runTool(TRUST_BATCH_TOOL, { targets: [{ type: 'telegram', id: '1' }], level: 50 }, { senderId: 42, senderApiKey: 'k', confirmed: true }));
-  assert.deepEqual([out.success, out.trusted], [false, 0]);
+test('an HTTP error status or a thrown error means nobody was trusted', async () => {
+  for (const mcp of [async () => '{"httpStatus":400,"message":"signer not enrolled"}', async () => { throw new Error('MCP tool error: insufficient gas'); }]) {
+    const { runTool } = buildRunTool({ mcp });
+    const out = JSON.parse(await runTool(TRUST_BATCH_TOOL, team, { senderId: 42, senderApiKey: 'k', confirmed: true }));
+    assert.deepEqual([out.success, out.trusted], [false, 0]);
+    assert.match(out.message, /Nobody was trusted/);
+  }
 });
 
 test('invalid batches are refused before anything is held', async () => {
