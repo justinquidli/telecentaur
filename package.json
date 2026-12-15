@@ -1,11 +1,12 @@
 {
   "name": "telecentaur",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Claude-powered Telegram bot with Quidli Connect integration",
   "type": "module",
   "main": "bot.js",
   "scripts": {
     "start": "node bot.js",
+    "update": "node scripts/update.mjs",
     "dev": "node --watch bot.js",
     "test": "node --test",
     "sync-shared": "node scripts/sync-shared.mjs",
