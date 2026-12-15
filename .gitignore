@@ -5,3 +5,4 @@ users.db
 *.db-wal
 
 .claude/
+.update-state.json
