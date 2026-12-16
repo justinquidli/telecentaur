@@ -31,6 +31,7 @@ This repo is the code, not a hosted service. Every copy someone runs is a separa
 - **Conditional drops** — "if BTC is above $100k, send 1 USDC to @alice" — evaluated automatically using real-time web search
 - **Channel watchers** — send tokens to the first person who types a trigger phrase in a group
 - **Cancel / reschedule** — manage pending scheduled drops and watchers
+- **Guided setup** — first time? DM `/setup`. A checklist with a button for each key: tap, paste the key, done. No commands to learn ([details](#per-user-api-keys))
 - **Per-user API keys** — users can DM `/connect <key>` to link their own Quidli account
 - **Named agents** — create several agents, address them as `/tim`, `/max`, each with its own conversation
 - **Multiplayer** — in a group, everyone's agents work side by side; each runs on its owner's keys
@@ -298,7 +299,9 @@ Sharing doesn't open a private bot: if `TELEGRAM_ALLOWED_USERS` is set, the othe
 
 ## Per-user API keys
 
-Users can link their own Quidli account so drops use their Smart Send wallet. Send these commands in a **private chat** with the bot:
+**First time? DM `/setup`** (or just `/start`). The bot shows what's linked and gives each missing item a button: Connect (needed to send), an AI (Anthropic, OpenAI, Gemini, Nous Portal with its free tier, or OpenRouter), and Bankr (optional, for swaps). Tap one, and it says where to get the key; paste the key into the chat. The bot checks it with one small request, deletes your message, and stores it encrypted, the same as the commands below. It waits 10 minutes for the key, and Cancel stops it. Someone who messages the bot with nothing set up gets the checklist on their own, at most once a day.
+
+The commands still work. Users can link their own Quidli account so drops use their Smart Send wallet. Send these commands in a **private chat** with the bot:
 
 ```
 /connect <your-api-key>   — link your Quidli account
