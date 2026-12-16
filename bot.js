@@ -35,6 +35,7 @@ import { createShutdown } from './shutdown.js';
 import { checkEndpointUrl, urlForLog } from './endpoint-guard.js';
 import { createAutoUpdater, supervised } from './self-update.js';
 import { setLongTimeout } from './long-timeout.js';
+import { nousFetch, NOUS_HOST } from './nous-tags.js';
 import { fileURLToPath } from 'node:url';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
@@ -2234,6 +2235,7 @@ async function getOpenAIClient(userApiKey, baseURL, headers) {
     ...LLM_TIMEOUT,
     ...(baseURL ? { baseURL } : {}),
     ...(headers ? { defaultHeaders: headers } : {}),
+    ...(baseURL && baseURL.includes(NOUS_HOST) ? { fetch: nousFetch(key) } : {}),
   });
 }
 
