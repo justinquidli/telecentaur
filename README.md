@@ -435,6 +435,15 @@ Managing them:
 /agent endpoint rig <url> <key>     # your own Hermes API server, or anything OpenAI-compatible
 ```
 
+`/agent endpoint` URLs must be `https://` to a public address. Local and private addresses
+(`localhost`, `192.168.*`, `10.*`, Tailscale `100.*`, cloud metadata) are refused, so users can't
+use the bot to reach the machine it runs on or its network. The bot owner (`BOT_OWNER_ID`) may
+still point an agent at a local server, e.g. `http://localhost:8642/v1`.
+
+An agent never runs on a host key the user isn't allowed (see "Who can use the host's keys"):
+`/claude` needs the user's own Anthropic key or host permission; an OpenRouter key doesn't
+count — use `/openrouter` for that.
+
 Names double as Telegram commands, so they're lowercased to `a-z0-9_` — "Email Assistant"
 becomes `/email_assistant`. Rename it to something you'd actually type. Five stock agents
 (`/claude`, `/gemini`, `/openai`, `/nous`, `/openrouter`) exist without being created.

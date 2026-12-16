@@ -694,3 +694,56 @@ test('the hand-written drop tool and the REST + x402 client are gone', () => {
   assert.ok(!/name: '(quidli|connect)_drop'/.test(SRC), 'connect_drop comes from the MCP, not a local definition');
   assert.ok(!/quidliFetch|walletClient/.test(SRC));
 });
+
+// ── Agents can't spend a host key the user isn't allowed (2026-12-16) ────────
+// An OpenRouter key (any string — keys aren't validated) let anyone run the
+// stock /claude agent on the host's Anthropic key: the gate counted OpenRouter
+// as covering Anthropic, but the agent path never routes through OpenRouter.
+
+test('for agents, an OpenRouter key does not count as an Anthropic key', () => {
+  assert.match(SRC, /\|\| \(!agent && activeProvider === 'anthropic' && !!getUserLlmKeyFor\(senderId, 'openrouter'\)\)/);
+});
+
+test('an agent with no own key runs only on a host key the user is allowed', () => {
+  const i = SRC.indexOf('// Last line of defence: with no key of the user\'s own');
+  assert.ok(i > 0);
+  const block = SRC.slice(i, i + 1100);
+  assert.match(block, /if \(!key && !agent\.base_url && !\(HOST_KEY_PROVIDERS\.has\(agent\.provider\) && mayUseHostKey\(senderId, username\)\)\)/);
+  assert.match(block, /return;/);
+  // …and it sits before the loops that fall back to host keys.
+  assert.ok(i < SRC.indexOf('accumulated = await runAnthropicLoop(aCtx'));
+});
+
+test('agent buttons are re-checked: only offered providers, never reserved names', () => {
+  const i = SRC.indexOf("tg.action(/^agentnew:");
+  const block = SRC.slice(i, i + 900);
+  assert.match(block, /AGENT_PROVIDERS\.includes\(provider\)/);
+  assert.match(block, /mayUseHostKey\(ctx\.from\.id, ctx\.from\.username\) && hostKeyFor\(provider\)/);
+  assert.match(block, /RESERVED_AGENT_NAMES\.has\(name\)/);
+  assert.ok(block.indexOf("answerCbQuery('Not available')") < block.indexOf('upsertAgent('), 'refused before anything is stored');
+});
+
+test('every key command strips /cmd@BotName before reading arguments', () => {
+  const f = new Function(`${grab('commandArg')}; return commandArg;`)();
+  const ctx = (text) => ({ message: { text } });
+  assert.equal(f(ctx('/connect@TeleCentaurBot abc123')), 'abc123');
+  assert.equal(f(ctx('/llm_remove@TeleCentaurBot nous')), 'nous');
+  assert.equal(f(ctx('/bankr   key')), 'key');
+  for (const cmd of ['connect', 'minds', 'llm', 'bankr', 'llm_remove', 'agent']) {
+    const i = SRC.indexOf(`tg.command('${cmd}'`);
+    assert.match(SRC.slice(i, i + 400), /commandArg\(ctx\)/, `/${cmd}`);
+  }
+});
+
+test('/llm_remove maps nous to hermes and reports what really happened', () => {
+  const i = SRC.indexOf("tg.command('llm_remove'");
+  const block = SRC.slice(i, i + 1200);
+  assert.match(block, /\{ nous: 'hermes' \}/);
+  assert.match(block, /nothing was removed/);
+  assert.match(SRC, /provider NOT LIKE 'endpoint:%'/, 'removing all LLM keys keeps endpoint agents\' tokens');
+});
+
+test('endpoint agents are checked on save and before every request', () => {
+  assert.equal((SRC.match(/checkEndpointUrl\(/g) ?? []).length, 2);
+  assert.match(SRC, /baseURL \? urlForLog\(baseURL\)/, 'logs never print a full endpoint URL');
+});
