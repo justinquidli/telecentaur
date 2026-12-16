@@ -89,5 +89,5 @@ test('host-key gate is unchanged: owner/allowlist only, for the four host provid
   assert.equal(may('1'), true);
   assert.equal(may('2', 'alice'), true);
   assert.equal(may('2', 'bob'), false);
-  assert.match(SRC, /if \(HOST_KEY_PROVIDERS\.has\(activeProvider\)\s*\n\s*&& !mayUseHostKey\(senderId, username\)\s*\n\s*&& !hasOwnKeyForProvider\)/);
+  assert.match(SRC, /if \(HOST_KEY_PROVIDERS\.has\(activeProvider\)\s*\n\s*&& !mayUseHostKey\(senderId, handle\)\s*\n\s*&& !hasOwnKeyForProvider\)/);
 });

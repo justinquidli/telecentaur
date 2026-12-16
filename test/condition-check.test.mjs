@@ -267,7 +267,7 @@ test('scheduling: username is stored, and both callers pass it', () => {
 test('scheduling: refused for a user with no usable model, before anything is stored', async () => {
   const handler = SRC.match(/if \(name === 'conditional_drop'\) \{[\s\S]*?\n {2}\}/)[0];
   const writes = [];
-  const run = new Function('BOT_OWNER_ID', 'QUIDLI_API_KEY', 'conditionModelFor', 'NO_CONDITION_MODEL', 'db', 'crypto', 'executeConditionalDrop', 'setTimeout',
+  const run = new Function('BOT_OWNER_ID', 'QUIDLI_API_KEY', 'conditionModelFor', 'NO_CONDITION_MODEL', 'db', 'crypto', 'executeConditionalDrop', 'setLongTimeout',
     `return async (name, input, { senderId, senderUsername = null, senderApiKey, currentChatId }) => { ${handler} };`)(
     'owner', 'q', wiredSelector(), 'Link one with /llm.', { prepare: () => ({ run: (...a) => writes.push(a) }) }, { randomUUID: () => 'id' }, () => {}, () => {});
   const input = { condition: 'c', checkAt: '2030-01-01T00:00:00Z', recipients: ['a'], amountInWeiPerRecipient: '1', tokenContract: '0x' };

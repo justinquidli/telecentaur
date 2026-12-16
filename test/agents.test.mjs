@@ -708,7 +708,7 @@ test('an agent with no own key runs only on a host key the user is allowed', () 
   const i = SRC.indexOf('// Last line of defence: with no key of the user\'s own');
   assert.ok(i > 0);
   const block = SRC.slice(i, i + 1100);
-  assert.match(block, /if \(!key && !agent\.base_url && !\(HOST_KEY_PROVIDERS\.has\(agent\.provider\) && mayUseHostKey\(senderId, username\)\)\)/);
+  assert.match(block, /if \(!key && !agent\.base_url && !\(HOST_KEY_PROVIDERS\.has\(agent\.provider\) && mayUseHostKey\(senderId, handle\)\)\)/);
   assert.match(block, /return;/);
   // …and it sits before the loops that fall back to host keys.
   assert.ok(i < SRC.indexOf('accumulated = await runAnthropicLoop(aCtx'));

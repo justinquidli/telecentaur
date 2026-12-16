@@ -34,6 +34,7 @@ import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM
 import { createShutdown } from './shutdown.js';
 import { checkEndpointUrl, urlForLog } from './endpoint-guard.js';
 import { createAutoUpdater, supervised } from './self-update.js';
+import { setLongTimeout } from './long-timeout.js';
 import { fileURLToPath } from 'node:url';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
@@ -1854,9 +1855,9 @@ async function runTool(name, input, {
     const stored = JSON.parse(job.drop_input);
     const delay = Math.max(0, checkAtMs - Date.now());
     if (stored.type === 'conditional') {
-      setTimeout(() => executeConditionalDrop(input.jobId), delay);
+      setLongTimeout(() => executeConditionalDrop(input.jobId), delay);
     } else {
-      setTimeout(() => executeScheduledDrop(input.jobId), delay);
+      setLongTimeout(() => executeScheduledDrop(input.jobId), delay);
     }
     return JSON.stringify({ success: true, newCheckAt: new Date(newExecuteAt * 1000).toISOString() });
   }
@@ -1885,7 +1886,7 @@ async function runTool(name, input, {
     const jobId = crypto.randomUUID();
     db.prepare('INSERT INTO scheduled_drops (id, sender_id, chat_id, drop_input, execute_at) VALUES (?, ?, ?, ?, ?)')
       .run(jobId, String(senderId), String(currentChatId), JSON.stringify({ type: 'conditional', condition, dropParams, schedulerUsername: senderUsername ?? null }), executeAt);
-    setTimeout(() => executeConditionalDrop(jobId), Math.max(0, checkAtMs - Date.now()));
+    setLongTimeout(() => executeConditionalDrop(jobId), Math.max(0, checkAtMs - Date.now()));
     return JSON.stringify({ success: true, jobId, condition, checkAt: new Date(executeAt * 1000).toISOString() });
   }
 
@@ -2011,7 +2012,7 @@ async function executeScheduledDrop(jobId) {
 
 function scheduleDropJob(jobId, executeAt) {
   const delay = Math.max(0, executeAt - Date.now());
-  setTimeout(() => executeScheduledDrop(jobId), delay);
+  setLongTimeout(() => executeScheduledDrop(jobId), delay);
 }
 
 async function executeConditionalDrop(jobId) {
@@ -2160,7 +2161,7 @@ function loadPendingDrops() {
     const executeAt = job.execute_at * 1000;
     const delay = Math.max(0, executeAt - Date.now());
     if (stored.type === 'conditional') {
-      setTimeout(() => executeConditionalDrop(job.id), delay);
+      setLongTimeout(() => executeConditionalDrop(job.id), delay);
     } else {
       scheduleDropJob(job.id, executeAt);
     }
@@ -3286,6 +3287,9 @@ async function handleChatMessage(ctx) {
   const chatType = msg.chat.type;
   const text = msg.text ?? msg.caption ?? '';
   const username = msg.from.username ?? msg.from.first_name ?? senderId;
+  // Host-key access goes by the real @handle only: a display name (first_name) can be set to
+  // anything, including an allowlisted handle.
+  const handle = msg.from.username ?? null;
 
   // In groups: only respond when mentioned or replied to
   const isPrivate = chatType === 'private';
@@ -3455,7 +3459,7 @@ async function handleChatMessage(ctx) {
     || (!agent && activeProvider === 'anthropic' && !!getUserLlmKeyFor(senderId, 'openrouter'));
 
   if (HOST_KEY_PROVIDERS.has(activeProvider)
-      && !mayUseHostKey(senderId, username)
+      && !mayUseHostKey(senderId, handle)
       && !hasOwnKeyForProvider) {
     const keySource = {
       anthropic: 'console.anthropic.com',
@@ -3685,7 +3689,7 @@ async function handleChatMessage(ctx) {
         ? getUserLlmKeyFor(senderId, endpointKeyProvider(agent.agent_name))?.apiKey
         : getUserLlmKeyFor(senderId, agent.provider)?.apiKey;
       let key = ownKey ?? null;
-      if (!key && agent.provider === 'hermes' && mayUseHostKey(senderId, username)) key = NOUS_API_KEY ?? null;
+      if (!key && agent.provider === 'hermes' && mayUseHostKey(senderId, handle)) key = NOUS_API_KEY ?? null;
 
       if (!key && agent.provider === 'openrouter') {
         await editor.finalize(
@@ -3710,7 +3714,7 @@ async function handleChatMessage(ctx) {
       // Last line of defence: with no key of the user's own, an agent may only run
       // on a host key the user is allowed. A missing key otherwise falls back to
       // the host's key inside getAnthropicClient / getOpenAIClient / Gemini.
-      if (!key && !agent.base_url && !(HOST_KEY_PROVIDERS.has(agent.provider) && mayUseHostKey(senderId, username))) {
+      if (!key && !agent.base_url && !(HOST_KEY_PROVIDERS.has(agent.provider) && mayUseHostKey(senderId, handle))) {
         console.warn(`[agent] refused /${agent.agent_name} (${agent.provider}) for ${senderId}: no own key and not allowed the host key`);
         await editor.finalize(
           `🔐 /${agent.agent_name} runs on ${providerLabel(agent.provider)}, and you don't have a key for it.\n\n` +
@@ -3819,7 +3823,7 @@ async function handleChatMessage(ctx) {
       if (handoffText) {
         // Minds itself is per-user, but executing a confirmed plan hands off to Claude —
         // which would otherwise fall back to the HOST's Anthropic key. Gate it the same way.
-        if (!anthKey && !mayUseHostKey(senderId, username)) {
+        if (!anthKey && !mayUseHostKey(senderId, handle)) {
           await editor.finalize(
             '🔐 Executing this needs Claude, and you\'re not authorized to use the host\'s key.\n\n' +
             'DM me /llm anthropic <key> to connect your own, or ask the bot owner to authorize you.'
@@ -3840,7 +3844,7 @@ async function handleChatMessage(ctx) {
       // on the OpenRouter key alone, so this must not depend on REQUIRE_USER_LLM_KEY:
       // it did, and with that unset they ran on the host's ANTHROPIC_API_KEY.
       // The same goes for anyone when the host has no Anthropic key at all.
-      if (!anthKey && orKey && (!mayUseHostKey(senderId, username) || !ANTHROPIC_API_KEY)) {
+      if (!anthKey && orKey && (!mayUseHostKey(senderId, handle) || !ANTHROPIC_API_KEY)) {
         accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
           baseURL: 'https://openrouter.ai/api/v1',
           model: OPENROUTER_CLAUDE_SLUG,

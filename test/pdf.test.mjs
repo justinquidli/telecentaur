@@ -194,6 +194,7 @@ function buildRunTool() {
     db: { prepare: () => ({ run: () => calls.push({ tool: 'db-write' }), all: () => [], get: () => null }) },
     scheduleDropJob: () => {},
     executeConditionalDrop: () => {},
+    setLongTimeout: () => {},
     // A model is available to check conditions: conditional drops are refused without one.
     conditionModelFor: () => ({ provider: 'anthropic', apiKey: 'k', model: 'm', source: 'own' }),
     NO_CONDITION_MODEL: 'no model',
