@@ -42,6 +42,10 @@ import { createRepeatGuard } from './repeat-guard.js';
 import { pickConditionModel, evaluateCondition } from './condition-check.js';
 import { solanaFeeCheck, solanaFailHint, balanceChain, formatBalance } from './wallet-balance.js';
 import { parseAllowedUsers, refusalText, createAccessGate } from './access-gate.js';
+import {
+  createKeySharing, parseShareArgs, shareProviderName, relinkEndsShares, sharedKeyLog,
+  formatShareList, sharedWithYouText, shareEndedText,
+} from './key-sharing.js';
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -538,11 +542,33 @@ function deleteUserMindsCredentials(telegramId) {
   db.prepare('UPDATE user_keys SET minds_alias = NULL, minds_api_key = NULL, minds_name = NULL, minds_mind_id = NULL, minds_alias_created_at = NULL WHERE telegram_id = ?').run(String(telegramId));
 }
 
-function getUserLlmKeyFor(telegramId, provider) {
+// The user's OWN linked key for a provider. Only for managing their keys
+// (/llm, /llm_share): to run a model, use getUserLlmKeyFor.
+function getOwnLlmKeyFor(telegramId, provider) {
   const row = db.prepare('SELECT api_key, model FROM user_llm_keys WHERE user_id = ? AND provider = ?').get(String(telegramId), provider);
   if (!row?.api_key) return null;
   const apiKey = decrypt(row.api_key);
   return apiKey ? { provider, apiKey, model: row.model ?? null } : null;
+}
+
+// Keys members share with each other (/llm_share): see key-sharing.js. The
+// sharer's key is read at use time, never copied, and only for people the
+// access gate lets in.
+const keySharing = createKeySharing({ db, getOwnKey: getOwnLlmKeyFor, allows: (id) => accessGate.allows(id) });
+
+// The key a user's turn runs on for a provider: their own, else one shared with
+// them (sharedFrom set). Never a host key: callers fall back to the host key
+// only where mayUseHostKey allows, and a shared key counts as having a key.
+function getUserLlmKeyFor(telegramId, provider) {
+  return keySharing.resolveKey(telegramId, provider);
+}
+
+// Marks a turn that runs on someone else's shared key in the log (the sharer's
+// ID, never the key). Returns the key so it can wrap a lookup.
+function usingKey(userId, key, where) {
+  const line = sharedKeyLog(userId, key, where);
+  if (line) console.log(line);
+  return key;
 }
 
 function setUserLlmKey(telegramId, provider, apiKey, model) {
@@ -644,7 +670,7 @@ function normalizeAgentName(raw) {
 
 // Commands the bot already owns — an agent named `minds` would shadow /minds.
 const RESERVED_AGENT_NAMES = new Set([
-  'agent', 'agents', 'minds', 'minds_remove', 'llm', 'llm_remove',
+  'agent', 'agents', 'minds', 'minds_remove', 'llm', 'llm_remove', 'llm_share', 'llm_unshare', 'llm_shares',
   'connect', 'revoke', 'start', 'help', 'confirm', 'cancel', 'guard', 'bankr', 'bankr_remove', 'balance', 'bal',
 ]);
 
@@ -800,6 +826,9 @@ const BASE_COMMANDS = [
   { command: 'bankr_remove', description: 'Remove your Bankr API key' },
   { command: 'llm', description: 'Use your own LLM key' },
   { command: 'llm_remove', description: 'Remove your LLM key' },
+  { command: 'llm_share', description: 'Share your LLM key with someone' },
+  { command: 'llm_unshare', description: 'Stop sharing your LLM key' },
+  { command: 'llm_shares', description: 'Who you share LLM keys with' },
   { command: 'minds', description: 'Connect your Minds agents' },
   { command: 'minds_remove', description: 'Remove your Minds credentials' },
 ];
@@ -2215,8 +2244,9 @@ const NO_CONDITION_MODEL = 'The condition is checked with your own AI key, and y
 
 // Which key checks a user's condition: see condition-check.js. The chat's
 // provider goes first among their own keys.
+// Their own keys include ones shared with them (getUserLlmKeyFor).
 function conditionModelFor(userId, username, chatId) {
-  return pickConditionModel({
+  const pick = pickConditionModel({
     userId,
     username,
     activeProvider: chatId != null ? getChannelProvider(String(chatId)) : null,
@@ -2226,6 +2256,8 @@ function conditionModelFor(userId, username, chatId) {
     hostKeyFor,
     modelFor: (provider, stored) => stored || defaultModelForProvider(provider) || 'openai/gpt-4o',
   });
+  if (pick?.source === 'own') usingKey(userId, getUserLlmKeyFor(userId, pick.provider), 'condition');
+  return pick;
 }
 
 // A client for exactly the picked key. The key is always passed in, so none of
@@ -2636,6 +2668,7 @@ const tg = new Telegraf(TELEGRAM_TOKEN, { handlerTimeout: Infinity });
 const BOT_COMMANDS = new Set([
   'start', 'connect', 'guard', 'balance', 'bal', 'revoke', 'minds', 'minds_remove',
   'agents', 'agent', 'llm', 'bankr', 'bankr_remove', 'llm_remove', 'confirm', 'cancel',
+  'llm_share', 'llm_unshare', 'llm_shares',
 ]);
 
 // Did this group message speak to this bot: one of its commands (bare or
@@ -3110,7 +3143,8 @@ tg.command('llm', async (ctx) => {
       '  Example: /llm nous sk-... upstage/solar-mini-4-5:free  (free tier)\n' +
       '  Nous Portal proxies 200+ models — see portal.nousresearch.com/info\n\n' +
       'Your key is stored encrypted and used instead of the host key. DM /llm_remove to disconnect.\n' +
-      'Tip: set a spending limit on the key with your provider.'
+      'Tip: set a spending limit on the key with your provider.\n\n' +
+      'Share it with someone: /llm_share <provider> <who> (see /llm_shares).'
     );
   }
 
@@ -3120,7 +3154,10 @@ tg.command('llm', async (ctx) => {
   }
 
   if (!encKey) return refuseUnencrypted(ctx, scrubbed);
+  const before = getOwnLlmKeyFor(ctx.from.id, provider);
   setUserLlmKey(ctx.from.id, provider, apiKey, model);
+  // A new key ends this key's shares: they agreed to share the old one.
+  const shareNote = relinkEndsShares(before, apiKey) ? endKeyShares(ctx.from, provider, 'replaced') : '';
   const modelNote = provider === 'openrouter' ? ` (model: ${model || 'openai/gpt-4o'})`
     : provider === 'hermes' ? ` (model: ${model || NOUS_MODEL})`
     : '';
@@ -3131,7 +3168,7 @@ tg.command('llm', async (ctx) => {
     `provider, say "switch to ${shown}" there first — then it'll run on your own credits.\n\n` +
     'DM /llm_remove anytime to disconnect. Tip: set a spending limit on this key with your provider, ' +
     'so a leaked key can only cost so much.\n\n' +
-    HOST_ACCESS_NOTE + scrubNote(scrubbed)
+    HOST_ACCESS_NOTE + shareNote + scrubNote(scrubbed)
   ).catch(() => {});
 });
 
@@ -3171,12 +3208,131 @@ tg.command('llm_remove', async (ctx) => {
     return ctx.reply('Unknown provider. Use: anthropic, gemini, openai, openrouter, or nous — or /llm_remove alone to remove them all.');
   }
   const removed = deleteUserLlmKey(ctx.from.id, prov);
+  // A removed key is no longer shared with anyone.
+  const shareNote = endKeyShares(ctx.from, prov, 'removed');
   const label = prov === 'hermes' ? 'nous' : prov;
-  return ctx.reply(!removed
+  return ctx.reply((!removed
     ? (prov ? `You had no ${label} key stored, so nothing was removed.` : 'You had no LLM keys stored, so nothing was removed.')
     : prov
       ? `🗑️ Your ${label} key has been removed.`
-      : '🗑️ All your LLM keys have been removed. Your /agent endpoint agents keep their own keys — remove those with /agent delete <name>.');
+      : '🗑️ All your LLM keys have been removed. Your /agent endpoint agents keep their own keys — remove those with /agent delete <name>.') + shareNote);
+});
+
+// ── Sharing your own AI key (/llm_share) ─────────────────────────────────────
+// See key-sharing.js. DM only, like the other key commands. No key material is
+// ever shown: only names, IDs and providers.
+
+const SHARE_USAGE =
+  'Share your own AI key with someone on this bot:\n' +
+  '/llm_share <provider> <who>\n' +
+  '/llm_unshare <provider> <who>\n' +
+  '/llm_shares — who you share with, and who shares with you\n\n' +
+  'Providers: anthropic, openai, gemini, nous, openrouter. <who> is their numeric Telegram ID or @username.\n' +
+  'They spend your credits: set a spending limit on the key with your provider. ' +
+  'Removing or replacing the key (/llm_remove, /llm) stops sharing it. Minds, /agent endpoint, Bankr and Connect keys can\'t be shared.';
+
+// How a person is shown: their last-seen @username, and always the ID.
+function shareName(userId) {
+  const row = db.prepare('SELECT username FROM chat_members WHERE user_id = ? AND username IS NOT NULL ORDER BY last_seen DESC LIMIT 1')
+    .get(String(userId));
+  return row?.username ? `@${row.username} (${userId})` : String(userId);
+}
+
+function sharerLabel(from) {
+  return from.username ? `@${from.username} (${from.id})` : `${from.first_name ?? 'Someone'} (${from.id})`;
+}
+
+// <who> → a Telegram user ID. A numeric ID, a tapped mention of someone with no
+// username, or an @username this bot has seen in a chat. Never a display name:
+// an @username matching more than one person is refused.
+function resolveShareTarget(ctx, who) {
+  const mention = (ctx.message?.entities ?? []).find((e) => e.type === 'text_mention' && e.user);
+  if (mention) return { id: String(mention.user.id), isBot: !!mention.user.is_bot };
+  const s = String(who ?? '').trim();
+  if (/^\d{4,20}$/.test(s)) return { id: s };
+  const m = s.match(/^@?([A-Za-z][A-Za-z0-9_]{4,31})$/);
+  if (!m) return { error: `I can't tell who "${s}" is. Use their numeric Telegram ID or @username.` };
+  const rows = db.prepare('SELECT DISTINCT user_id FROM chat_members WHERE LOWER(username) = ?').all(m[1].toLowerCase());
+  if (rows.length === 1) return { id: String(rows[0].user_id) };
+  return {
+    error: rows.length
+      ? `More than one person I've seen goes by @${m[1]}. Use their numeric Telegram ID instead.`
+      : `I haven't seen @${m[1]} in any chat, so I can't find their ID. Use their numeric Telegram ID instead (they can get it from a bot like @userinfobot).`,
+  };
+}
+
+// Best-effort DM: they may never have started the bot. Nobody the access gate
+// refuses is told, since the share can't work for them.
+function dmAboutShare(userId, text) {
+  if (!accessGate.allows(userId)) return;
+  tg.telegram.sendMessage(String(userId), text).catch(() => {});
+}
+
+// Ends `from`'s shares of a provider (all providers when null), tells each
+// sharee, and returns a line for the sharer ('' when nothing was shared).
+function endKeyShares(from, provider, why) {
+  const ended = keySharing.endShares(from.id, provider);
+  for (const e of ended) {
+    console.log(`[llm-share] ${from.id} stopped sharing ${e.provider} with ${e.shareeId} (${why})`);
+    dmAboutShare(e.shareeId, shareEndedText({ sharerName: sharerLabel(from), provider: e.provider, why }));
+  }
+  if (!ended.length) return '';
+  return `\n\nYou were sharing ${provider ? 'that key' : 'your keys'} with ${ended.length} ${ended.length === 1 ? 'person' : 'people'}. ` +
+    `That has stopped${why === 'replaced' ? ': share the new key again with /llm_share if you want to' : ''}.`;
+}
+
+tg.command('llm_share', async (ctx) => {
+  if (ctx.chat.type !== 'private') return;
+  const { provider, rawProvider, who } = parseShareArgs(commandArg(ctx));
+  if (!rawProvider || !who) return ctx.reply(SHARE_USAGE);
+  if (!provider) return ctx.reply(`${rawProvider} keys can't be shared. Use: anthropic, openai, gemini, nous or openrouter.`);
+  const target = resolveShareTarget(ctx, who);
+  if (target.error) return ctx.reply(target.error);
+  const shown = shareProviderName(provider);
+  const r = target.isBot ? { ok: false, reason: 'bot' }
+    : keySharing.share({ sharerId: ctx.from.id, shareeId: target.id, provider, botId: tg.botInfo?.id });
+  if (!r.ok) {
+    return ctx.reply({
+      'no-key': `You haven't linked a ${shown} key, so there's nothing to share. Link one with /llm ${shown} <key> first.`,
+      self: 'That\'s you. Your key already works for you.',
+      bot: 'You can\'t share a key with a bot.',
+      provider: `${rawProvider} keys can't be shared.`,
+    }[r.reason]);
+  }
+  console.log(`[llm-share] ${ctx.from.id} shared ${provider} with ${target.id}`);
+  if (!r.renewed) dmAboutShare(target.id, sharedWithYouText({ sharerName: sharerLabel(ctx.from), provider }));
+  return ctx.reply(
+    `✅ ${r.renewed ? 'Still sharing' : 'Shared'} your ${shown} key with ${shareName(target.id)}.\n\n` +
+    `When they have no ${shown} key of their own, their chats on ${shown} run on yours and spend your credits. ` +
+    'They never see the key. Set a spending limit on it with your provider.\n\n' +
+    `Stop: /llm_unshare ${shown} ${target.id}`
+  );
+});
+
+tg.command('llm_unshare', async (ctx) => {
+  if (ctx.chat.type !== 'private') return;
+  const { provider, rawProvider, who } = parseShareArgs(commandArg(ctx));
+  if (!rawProvider || !who) return ctx.reply(SHARE_USAGE);
+  if (!provider) return ctx.reply(`${rawProvider} keys can't be shared. Use: anthropic, openai, gemini, nous or openrouter.`);
+  const target = resolveShareTarget(ctx, who);
+  if (target.error) return ctx.reply(target.error);
+  const shown = shareProviderName(provider);
+  if (!keySharing.unshare({ sharerId: ctx.from.id, shareeId: target.id, provider })) {
+    return ctx.reply(`You weren't sharing your ${shown} key with ${shareName(target.id)}. See /llm_shares`);
+  }
+  console.log(`[llm-share] ${ctx.from.id} stopped sharing ${provider} with ${target.id} (unshared)`);
+  dmAboutShare(target.id, shareEndedText({ sharerName: sharerLabel(ctx.from), provider, why: 'unshared' }));
+  return ctx.reply(`🗑️ Stopped sharing your ${shown} key with ${shareName(target.id)}.`);
+});
+
+tg.command('llm_shares', async (ctx) => {
+  if (ctx.chat.type !== 'private') return;
+  return ctx.reply(formatShareList({
+    given: keySharing.given(ctx.from.id),
+    received: keySharing.received(ctx.from.id),
+    nameOf: shareName,
+    cmd: { share: '/llm_share', unshare: '/llm_unshare' },
+  }));
 });
 
 // ── /start — handles both plain start and claim deep links (?start=claim_<id>) ─
@@ -3740,9 +3896,10 @@ async function handleChatMessage(ctx) {
       // the anthropic/gemini/openai clients fall back to their own host key
       // internally, but getOpenAIClient would fall back to OPENAI_API_KEY, which
       // is the wrong credential for a custom baseURL.
+      // A key shared with them counts as theirs (never for endpoint agents).
       const ownKey = agent.base_url
         ? getUserLlmKeyFor(senderId, endpointKeyProvider(agent.agent_name))?.apiKey
-        : getUserLlmKeyFor(senderId, agent.provider)?.apiKey;
+        : usingKey(senderId, getUserLlmKeyFor(senderId, agent.provider), `agent:${agent.agent_name}`)?.apiKey;
       let key = ownKey ?? null;
       if (!key && agent.provider === 'hermes' && mayUseHostKey(senderId, handle)) key = NOUS_API_KEY ?? null;
 
@@ -3803,10 +3960,10 @@ async function handleChatMessage(ctx) {
       }
       modelLabel = `${agentTag(agent, username, isPrivate)} · ${describeAgent(agent)}`;
     } else if (effectiveProvider === 'gemini') {
-      accumulated = await runGeminiLoop(contextId, contextualText, editor, toolCtx, getUserLlmKeyFor(senderId, 'gemini')?.apiKey ?? null);
+      accumulated = await runGeminiLoop(contextId, contextualText, editor, toolCtx, usingKey(senderId, getUserLlmKeyFor(senderId, 'gemini'), 'chat')?.apiKey ?? null);
       modelLabel = GEMINI_MODEL;
     } else if (effectiveProvider === 'openai') {
-      accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, getUserLlmKeyFor(senderId, 'openai')?.apiKey ?? null);
+      accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, usingKey(senderId, getUserLlmKeyFor(senderId, 'openai'), 'chat')?.apiKey ?? null);
       modelLabel = OPENAI_MODEL;
     } else if (effectiveProvider === 'openrouter') {
       if (!orKey) {
@@ -3817,13 +3974,14 @@ async function handleChatMessage(ctx) {
         return;
       }
       const orModel = chModel || orKey.model || 'openai/gpt-4o';
+      usingKey(senderId, orKey, 'chat');
       accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
         baseURL: 'https://openrouter.ai/api/v1',
         model: orModel,
       });
       modelLabel = orModel;
     } else if (effectiveProvider === 'hermes') {
-      const hermesRow = getUserLlmKeyFor(senderId, 'hermes');
+      const hermesRow = usingKey(senderId, getUserLlmKeyFor(senderId, 'hermes'), 'chat');
       const hermesKey = hermesRow?.apiKey || NOUS_API_KEY;
       if (!hermesKey) {
         await editor.finalize(
@@ -3885,7 +4043,7 @@ async function handleChatMessage(ctx) {
           );
           return;
         }
-        accumulated = await runAnthropicLoop(contextId, handoffText, editor, toolCtx, anthKey?.apiKey ?? null);
+        accumulated = await runAnthropicLoop(contextId, handoffText, editor, toolCtx, usingKey(senderId, anthKey, 'minds-handoff')?.apiKey ?? null);
         modelLabel = `${CLAUDE_MODEL} (via Minds)`;
       } else {
         runMindsBackground(contextId, contextualText, chatId, pendingMsg.message_id, senderId, creds)
@@ -3900,13 +4058,14 @@ async function handleChatMessage(ctx) {
       // it did, and with that unset they ran on the host's ANTHROPIC_API_KEY.
       // The same goes for anyone when the host has no Anthropic key at all.
       if (!anthKey && orKey && (!mayUseHostKey(senderId, handle) || !ANTHROPIC_API_KEY)) {
+        usingKey(senderId, orKey, 'chat');
         accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
           baseURL: 'https://openrouter.ai/api/v1',
           model: OPENROUTER_CLAUDE_SLUG,
         });
         modelLabel = `${OPENROUTER_CLAUDE_SLUG} (via OpenRouter)`;
       } else {
-        accumulated = await runAnthropicLoop(contextId, contextualText, editor, toolCtx, anthKey?.apiKey ?? null, chModel);
+        accumulated = await runAnthropicLoop(contextId, contextualText, editor, toolCtx, usingKey(senderId, anthKey, 'chat')?.apiKey ?? null, chModel);
         modelLabel = chModel || CLAUDE_MODEL;
       }
     }

@@ -198,6 +198,7 @@ function wiredSelector({ ownKeys = {}, allowedUsers = [] } = {}) {
     getUserLlmKeyFor: (id, p) => (ownKeys[id]?.[p] ? { provider: p, apiKey: ownKeys[id][p], model: null } : null),
     hostKeyFor: (p) => HOST[p] ?? null,
     defaultModelForProvider: (p) => `default-${p}`,
+    usingKey: (_id, key) => key,
   });
 }
 
