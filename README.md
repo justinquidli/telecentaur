@@ -277,6 +277,25 @@ Everyone on this list spends your credits with the AI provider. Set a spending l
 
 If `TELEGRAM_ALLOWED_USERS` is set, they must be on that list too. Anyone else who can use the bot needs their own AI key (`/llm`). More in [Who can use the host's keys](#who-can-use-the-hosts-keys).
 
+### Share your own AI key
+
+Members can let teammates run on a key they linked with `/llm`. There are two easy ways:
+
+- **Send a link.** DM the bot `/llm_share <provider>`. It replies with a link. Forward it to the person. When they tap it, they're in. The link works once, within 24 hours.
+- **Reply in a group.** Reply to their message with `/llm_share <provider>`.
+
+To see who you share with, DM `/llm_shares`. Each share has a **Stop sharing** button. You can also reply to their message in a group with `/llm_unshare <provider>`.
+
+The provider is `anthropic`, `openai`, `gemini`, `nous` or `openrouter`. If you know their numeric Telegram ID, `/llm_share <provider> <id>` in a DM works too. The bot never picks a person by @username or name.
+
+They spend your credits. Set a spending limit on the key with the provider before you share it. They never see the key, and the bot never copies it: it reads yours each time they use it. Your model choice (for example your Nous model) comes with it.
+
+Their own key comes first. A shared key comes next (the most recent share, if several people share one). The bot's own keys come last, and only for people allowed to use them.
+
+Removing your key (`/llm_remove`) stops sharing it and cancels unused links. So does linking a different key for that provider: share the new one again if you want to. The other person gets a message when a key is shared with them and when it stops.
+
+Sharing doesn't open a private bot: if `TELEGRAM_ALLOWED_USERS` is set, the other person must be on it. Someone else who taps a link gets the usual private-copy message, and nothing is shared. Only these AI keys can be shared. Connect (Quidli), Bankr, Minds and `/agent endpoint` keys can't.
+
 ## Per-user API keys
 
 Users can link their own Quidli account so drops use their Smart Send wallet. Send these commands in a **private chat** with the bot:
@@ -568,6 +587,8 @@ encrypted (set `MASTER_ENCRYPTION_KEY`) and used instead of the host's:
 /llm nous <key> [model]
 /llm_remove
 ```
+
+You can share these keys with specific people: see [Share your own AI key](#share-your-own-ai-key).
 
 ### OpenRouter
 
