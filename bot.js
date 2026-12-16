@@ -32,6 +32,7 @@ import { bankrAgent, createBankrThreads, bankrSwapAndDrop } from './bankr.js';
 import { resolveRecipientsToWallets } from './recipients.js';
 import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
+import { checkEndpointUrl, urlForLog } from './endpoint-guard.js';
 import { createAutoUpdater, supervised } from './self-update.js';
 import { fileURLToPath } from 'node:url';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
@@ -522,14 +523,16 @@ function setUserLlmKey(telegramId, provider, apiKey, model) {
     .run(String(telegramId), provider, encrypt(apiKey), model ?? null);
 }
 
+// Returns how many keys were removed. With no provider, removes the user's LLM
+// keys but not the tokens of their /agent endpoint agents (stored here as
+// 'endpoint:<name>'), which /agent delete removes.
 function deleteUserLlmKey(telegramId, provider) {
-  if (provider) {
-    db.prepare('DELETE FROM user_llm_keys WHERE user_id = ? AND provider = ?').run(String(telegramId), provider);
-  } else {
-    db.prepare('DELETE FROM user_llm_keys WHERE user_id = ?').run(String(telegramId));
-  }
+  const r = provider
+    ? db.prepare('DELETE FROM user_llm_keys WHERE user_id = ? AND provider = ?').run(String(telegramId), provider)
+    : db.prepare("DELETE FROM user_llm_keys WHERE user_id = ? AND provider NOT LIKE 'endpoint:%'").run(String(telegramId));
   // Clear legacy columns so the migration doesn't resurrect removed keys
-  db.prepare('UPDATE user_keys SET llm_provider = NULL, llm_api_key = NULL, llm_model = NULL WHERE telegram_id = ?').run(String(telegramId));
+  const legacy = db.prepare('UPDATE user_keys SET llm_provider = NULL, llm_api_key = NULL, llm_model = NULL WHERE telegram_id = ? AND llm_api_key IS NOT NULL').run(String(telegramId));
+  return Number(r.changes) + Number(legacy.changes);
 }
 
 function recordChatMember(chatId, userId, username) {
@@ -615,6 +618,9 @@ const RESERVED_AGENT_NAMES = new Set([
   'agent', 'agents', 'minds', 'minds_remove', 'llm', 'llm_remove',
   'connect', 'revoke', 'start', 'help', 'confirm', 'cancel', 'guard', 'bankr', 'bankr_remove', 'balance', 'bal',
 ]);
+
+// What an agent made with /agent new can run on.
+const AGENT_PROVIDERS = ['anthropic', 'gemini', 'openai', 'hermes', 'openrouter'];
 
 // The host key for a provider, or null if the host hasn't configured one.
 // OpenRouter is deliberately absent — it's bring-your-own-key by design.
@@ -2350,7 +2356,7 @@ async function runGeminiLoop(contextId, contextualText, editor, toolCtx, userLlm
 async function runOpenAILoop(contextId, contextualText, editor, toolCtx, userLlmKey, { baseURL, model, headers } = {}) {
   const openai = await getOpenAIClient(userLlmKey, baseURL, headers);
   const modelToUse = model || OPENAI_MODEL;
-  console.log(`[api-call] openai-compatible model="${modelToUse}" baseURL="${baseURL || 'api.openai.com (default)'}" usingUserKey=${!!userLlmKey}`);
+  console.log(`[api-call] openai-compatible model="${modelToUse}" baseURL="${baseURL ? urlForLog(baseURL) : 'api.openai.com (default)'}" usingUserKey=${!!userLlmKey}`);
   const history = getOpenAIHistory(contextId);
   history.push({ role: 'user', content: contextualText });
   let messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...history];
@@ -2576,9 +2582,16 @@ async function refuseInGroup(ctx, command) {
     (scrubbed ? ' (Deleted your message.)' : ' I couldn\'t delete it — delete it yourself and replace the key.')).catch(() => {});
 }
 
+// What follows a command, with the command and any @BotName removed:
+// "/connect@TeleCentaurBot KEY" → "KEY". Without this, "@TeleCentaurBot" was
+// taken as part of the key or the provider.
+function commandArg(ctx) {
+  return String(ctx.message?.text ?? '').replace(/^\/[A-Za-z0-9_]+(@\S+)?/, '').trim();
+}
+
 tg.command('connect', async (ctx) => {
   if (ctx.chat.type !== 'private') return refuseInGroup(ctx, '/connect');
-  const apiKey = ctx.message.text.replace('/connect', '').trim();
+  const apiKey = commandArg(ctx);
   if (!apiKey) {
     return ctx.reply('Usage: /connect <your-api-key>\nGet a key at https://connect.quid.li');
   }
@@ -2660,7 +2673,7 @@ tg.command('revoke', async (ctx) => {
 
 tg.command('minds', async (ctx) => {
   if (ctx.chat.type !== 'private') return refuseInGroup(ctx, '/minds');
-  const apiKey = ctx.message.text.replace('/minds', '').trim().split(/\s+/)[0];
+  const apiKey = commandArg(ctx).split(/\s+/)[0];
 
   if (!apiKey) {
     return ctx.reply(
@@ -2784,7 +2797,7 @@ tg.command('agent', async (ctx) => {
     if (/^\/agent(@\S+)?\s+endpoint\s/i.test(ctx.message.text)) return refuseInGroup(ctx, '/agent endpoint <name> <url>');
     return;
   }
-  const parts = ctx.message.text.replace(/^\/agent(@\S+)?/, '').trim().split(/\s+/).filter(Boolean);
+  const parts = commandArg(ctx).split(/\s+/).filter(Boolean);
   const sub = (parts[0] ?? '').toLowerCase();
   const usage =
     'Manage your agents:\n\n' +
@@ -2812,7 +2825,7 @@ tg.command('agent', async (ctx) => {
     // or they're allowed the host's AND the host has one configured. Offering a
     // provider whose key is blank produces an agent that fails on first use.
     const canHost = mayUseHostKey(ctx.from.id, ctx.from.username);
-    const options = ['anthropic', 'gemini', 'openai', 'hermes', 'openrouter'].filter((p) =>
+    const options = AGENT_PROVIDERS.filter((p) =>
       getUserLlmKeyFor(ctx.from.id, p) || (canHost && hostKeyFor(p)));
     if (options.length === 0) {
       return ctx.reply(
@@ -2882,6 +2895,8 @@ tg.command('agent', async (ctx) => {
     const scrubbed = await scrubCredentialMessage(ctx);
     if (RESERVED_AGENT_NAMES.has(name)) return ctx.reply(`"${name}" is a bot command — pick another name.` + scrubNote(scrubbed));
     if (!encKey) return refuseUnencrypted(ctx, scrubbed);
+    const urlCheck = await checkEndpointUrl(url, { isOwner: !!BOT_OWNER_ID && String(ctx.from.id) === String(BOT_OWNER_ID) });
+    if (!urlCheck.ok) return ctx.reply(`⚠️ ${urlCheck.reason} Nothing was saved.` + scrubNote(scrubbed));
     const twin = listAgents(ctx.from.id).find((a) => a.base_url === url && a.agent_name !== name);
     // The bearer token goes through the same encrypted store as every other key —
     // never into user_agents, which is plaintext. Only the (non-secret) session
@@ -2908,6 +2923,15 @@ tg.command('agent', async (ctx) => {
 tg.action(/^agentnew:([a-z0-9_]{1,32}):([a-z]+)$/, async (ctx) => {
   const [, name, provider] = ctx.match;
   try {
+    // Button data comes from the client, so re-check it against what /agent new
+    // offers this user: a real provider they have a key for, or are allowed the
+    // host's, and a name that isn't a command.
+    const allowed = AGENT_PROVIDERS.includes(provider)
+      && (getUserLlmKeyFor(ctx.from.id, provider) || (mayUseHostKey(ctx.from.id, ctx.from.username) && hostKeyFor(provider)));
+    if (!allowed || normalizeAgentName(name) !== name || RESERVED_AGENT_NAMES.has(name)) {
+      await ctx.answerCbQuery('Not available');
+      return;
+    }
     if (getAgent(ctx.from.id, name)?.is_stock === 0) {
       await ctx.answerCbQuery('Already exists');
       return;
@@ -2929,7 +2953,7 @@ tg.action(/^agentnew:([a-z0-9_]{1,32}):([a-z]+)$/, async (ctx) => {
 
 tg.command('llm', async (ctx) => {
   if (ctx.chat.type !== 'private') return refuseInGroup(ctx, '/llm');
-  const parts = ctx.message.text.replace('/llm', '').trim().split(/\s+/);
+  const parts = commandArg(ctx).split(/\s+/);
   // 'nous' is the name users see (/nous, "switch to nous"); 'hermes' remains the
   // stored id and keeps working for anyone who learned it that way.
   const provider = ({ nous: 'hermes' })[parts[0]?.toLowerCase()] ?? parts[0]?.toLowerCase();
@@ -2980,7 +3004,7 @@ tg.command('llm', async (ctx) => {
 
 tg.command('bankr', async (ctx) => {
   if (ctx.chat.type !== 'private') return refuseInGroup(ctx, '/bankr');
-  const apiKey = ctx.message.text.replace(/^\/bankr(@\w+)?[\s:=]*/, '').trim().split(/\s+/)[0] ?? '';
+  const apiKey = commandArg(ctx).replace(/^[\s:=]+/, '').split(/\s+/)[0] ?? '';
   if (!apiKey) {
     const linked = !!getUserBankrKey(ctx.from.id);
     return ctx.reply((linked ? '✅ Your Bankr key is linked.' : 'No Bankr key linked yet.')
@@ -3007,11 +3031,19 @@ tg.command('bankr_remove', async (ctx) => {
 
 tg.command('llm_remove', async (ctx) => {
   if (ctx.chat.type !== 'private') return;
-  const prov = ctx.message.text.replace('/llm_remove', '').trim().toLowerCase() || null;
-  deleteUserLlmKey(ctx.from.id, prov);
-  ctx.reply(prov
-    ? `🗑️ Your ${prov} key has been removed.`
-    : '🗑️ All your LLM keys have been removed. The bot will use host keys going forward.');
+  const arg = commandArg(ctx).toLowerCase();
+  // Same names as /llm: 'nous' is stored as 'hermes'.
+  const prov = arg ? (({ nous: 'hermes' })[arg] ?? arg) : null;
+  if (prov && !['anthropic', 'gemini', 'openai', 'openrouter', 'hermes'].includes(prov)) {
+    return ctx.reply('Unknown provider. Use: anthropic, gemini, openai, openrouter, or nous — or /llm_remove alone to remove them all.');
+  }
+  const removed = deleteUserLlmKey(ctx.from.id, prov);
+  const label = prov === 'hermes' ? 'nous' : prov;
+  return ctx.reply(!removed
+    ? (prov ? `You had no ${label} key stored, so nothing was removed.` : 'You had no LLM keys stored, so nothing was removed.')
+    : prov
+      ? `🗑️ Your ${label} key has been removed.`
+      : '🗑️ All your LLM keys have been removed. Your /agent endpoint agents keep their own keys — remove those with /agent delete <name>.');
 });
 
 // ── /start — handles both plain start and claim deep links (?start=claim_<id>) ─
@@ -3343,10 +3375,12 @@ async function handleChatMessage(ctx) {
   const activeProvider = agent
     ? (agent.kind === 'minds' ? 'minds' : agent.provider)
     : (detectProviderSwitch(cleanText) ?? getChannelProvider(contextId));
-  // An OpenRouter key also counts for 'anthropic' — the branch below deliberately
-  // routes Claude through OpenRouter on the user's own credits in that case.
+  // An OpenRouter key also counts for 'anthropic' in normal chat only — that
+  // branch routes Claude through OpenRouter on the user's own credits. Agents
+  // don't: an Anthropic agent with no Anthropic key would run on the host key,
+  // so for agents only a key for the agent's own provider counts.
   const hasOwnKeyForProvider = !!getUserLlmKeyFor(senderId, activeProvider)
-    || (activeProvider === 'anthropic' && !!getUserLlmKeyFor(senderId, 'openrouter'));
+    || (!agent && activeProvider === 'anthropic' && !!getUserLlmKeyFor(senderId, 'openrouter'));
 
   if (HOST_KEY_PROVIDERS.has(activeProvider)
       && !mayUseHostKey(senderId, username)
@@ -3594,6 +3628,24 @@ async function handleChatMessage(ctx) {
           'DM me /llm hermes <key> to connect your own (portal.nousresearch.com), or ask the bot owner to authorize you.'
         );
         return;
+      }
+      // Last line of defence: with no key of the user's own, an agent may only run
+      // on a host key the user is allowed. A missing key otherwise falls back to
+      // the host's key inside getAnthropicClient / getOpenAIClient / Gemini.
+      if (!key && !agent.base_url && !(HOST_KEY_PROVIDERS.has(agent.provider) && mayUseHostKey(senderId, username))) {
+        console.warn(`[agent] refused /${agent.agent_name} (${agent.provider}) for ${senderId}: no own key and not allowed the host key`);
+        await editor.finalize(
+          `🔐 /${agent.agent_name} runs on ${providerLabel(agent.provider)}, and you don't have a key for it.\n\n` +
+          `DM me /llm ${agent.provider === 'hermes' ? 'nous' : agent.provider} <key> to connect your own.`
+        );
+        return;
+      }
+      if (agent.base_url) {
+        const chk = await checkEndpointUrl(agent.base_url, { isOwner: !!BOT_OWNER_ID && String(senderId) === String(BOT_OWNER_ID) });
+        if (!chk.ok) {
+          await editor.finalize(`⚠️ /${agent.agent_name} can't be used: ${chk.reason} Point it somewhere else with /agent endpoint ${agent.agent_name} <url> <key>.`);
+          return;
+        }
       }
       let extraHeaders;
       try { extraHeaders = agent.headers ? JSON.parse(agent.headers) : undefined; } catch { extraHeaders = undefined; }
