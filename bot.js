@@ -41,6 +41,7 @@ import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAI
 import { createRepeatGuard } from './repeat-guard.js';
 import { pickConditionModel, evaluateCondition } from './condition-check.js';
 import { solanaFeeCheck, solanaFailHint, balanceChain, formatBalance } from './wallet-balance.js';
+import { parseAllowedUsers, refusalText, createAccessGate } from './access-gate.js';
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -84,7 +85,7 @@ const {
   //
   // Paid tiers can use any of the 200+ slugs (anthropic/claude-sonnet-4.6, etc).
   // Users can override per-chat with: /llm nous <key> <model>
-  NOUS_MODEL = 'tencent/hy4-flash:free',
+  NOUS_MODEL = 'upstage/solar-mini-4-5:free',
   REQUIRE_USER_LLM_KEY = 'false', // Legacy — host keys are now owner/allowlist-only regardless
   // Who may spend the HOST's LLM keys. The owner always can. Everyone else must
   // either be listed here or connect their own key for the provider in use.
@@ -125,9 +126,10 @@ function startupConfigProblem(env) {
 }
 if (!QUIDLI_API_KEY) console.warn('⚠️  QUIDLI_API_KEY not set — only users with their own linked key can send.');
 
-const ALLOWED_USERS = new Set(
-  TELEGRAM_ALLOWED_USERS.split(',').map((s) => s.trim()).filter(Boolean)
-);
+// Who may use the bot at all. Checked once, by accessGateMiddleware, before
+// every command, message, document and button. Empty = everyone.
+const accessGate = createAccessGate({ allowed: parseAllowedUsers(TELEGRAM_ALLOWED_USERS, BOT_OWNER_ID) });
+const ACCESS_REFUSAL = refusalText({ name: 'TeleCentaur', url: 'https://github.com/justinquidli/telecentaur#setup', minutes: 10 });
 
 // Handles/IDs permitted to spend the host's LLM keys (owner is always permitted).
 const HOST_KEY_USERS = new Set(
@@ -2622,6 +2624,65 @@ async function checkWatchers(chatId, senderId, username, text) {
 
 const tg = new Telegraf(TELEGRAM_TOKEN, { handlerTimeout: Infinity });
 
+// ── Access gate ───────────────────────────────────────────────────────────────
+// Runs before every handler below. With TELEGRAM_ALLOWED_USERS set, nobody else
+// gets a command, a chat reply, a button or a PDF read. They are still
+// recipients: a group message from them is recorded for "send to everyone" and
+// can win a watcher, and a claim link sent to them still works. Register
+// nothing on tg above this line.
+
+// Every command registered with tg.command / tg.start below. A test checks the
+// two lists match.
+const BOT_COMMANDS = new Set([
+  'start', 'connect', 'guard', 'balance', 'bal', 'revoke', 'minds', 'minds_remove',
+  'agents', 'agent', 'llm', 'bankr', 'bankr_remove', 'llm_remove', 'confirm', 'cancel',
+]);
+
+// Did this group message speak to this bot: one of its commands (bare or
+// /cmd@ThisBot, not /cmd@OtherBot), an @mention, or a reply to it?
+function addressesBot(msg, bot) {
+  const text = msg.text ?? msg.caption ?? '';
+  const botName = String(bot?.username ?? '').toLowerCase();
+  const cmd = text.match(/^\/([A-Za-z0-9_]+)(?:@(\S+))?/);
+  if (cmd && BOT_COMMANDS.has(cmd[1].toLowerCase()) && (!cmd[2] || cmd[2].toLowerCase() === botName)) return true;
+  if (botName && text.toLowerCase().includes(`@${botName}`)) return true;
+  return !!bot?.id && msg.reply_to_message?.from?.id === bot.id;
+}
+
+const CLAIM_START_RE = /^\/start(?:@\S+)?\s+claim_[A-Za-z0-9-]+\s*$/;
+const STRANGER_KEY_RE = /^\/(?:connect|llm|bankr|minds|agent)(?:@\S+)?\s.*\S{16,}/i;
+
+async function accessGateMiddleware(ctx, next) {
+  if (!ctx.from || accessGate.allows(ctx.from.id)) return next();
+  const msg = ctx.message;
+  // Joins only record members for "send to everyone"; nothing to refuse.
+  if (msg?.new_chat_members) return next();
+  if (ctx.callbackQuery) {
+    // Only the person who tapped sees this, so no cooldown.
+    await ctx.answerCbQuery(ACCESS_REFUSAL, { show_alert: true }).catch(() => {});
+    return;
+  }
+  if (!msg) return;
+  const dm = msg.chat.type === 'private';
+  const text = msg.text ?? msg.caption ?? '';
+  // A claim link (/start claim_<id>) is a recipient collecting a drop someone
+  // sent them, not someone using the bot. The claim itself checks the handle.
+  if (dm && CLAIM_START_RE.test(text)) return next();
+  const senderId = String(ctx.from.id);
+  const username = ctx.from.username ?? ctx.from.first_name ?? senderId;
+  if (text || msg.document) recordChatMember(msg.chat.id, senderId, username);
+  // A key they posted shouldn't sit in the chat just because they were refused.
+  if (STRANGER_KEY_RE.test(text)) await ctx.deleteMessage().catch(() => {});
+  if (!dm && text) {
+    await checkWatchers(msg.chat.id, senderId, username, text).catch((err) => console.error('[watcher] error:', err.message));
+  }
+  if (accessGate.shouldTell(senderId, { dm, addressed: addressesBot(msg, tg.botInfo) })) {
+    await ctx.reply(ACCESS_REFUSAL).catch(() => {});
+  }
+}
+
+tg.use(accessGateMiddleware);
+
 // ── DM / private chat commands ────────────────────────────────────────────────
 
 // A message containing an API key otherwise sits in Telegram history forever.
@@ -3046,7 +3107,7 @@ tg.command('llm', async (ctx) => {
       '  Example: /llm openrouter sk-or-... meta-llama/llama-3-70b-instruct\n' +
       '  Default model: openai/gpt-4o\n' +
       '  /llm nous <key> [model]\n' +
-      '  Example: /llm nous sk-... tencent/hy4-flash:free  (free tier)\n' +
+      '  Example: /llm nous sk-... upstage/solar-mini-4-5:free  (free tier)\n' +
       '  Nous Portal proxies 200+ models — see portal.nousresearch.com/info\n\n' +
       'Your key is stored encrypted and used instead of the host key. DM /llm_remove to disconnect.\n' +
       'Tip: set a spending limit on the key with your provider.'
@@ -3326,12 +3387,6 @@ async function handleChatMessage(ctx) {
   // Skip DM commands (handled by command handlers above)
   if (isPrivate && (text.startsWith('/connect') || text.startsWith('/revoke') || text.startsWith('/minds') || text.startsWith('/llm')
       || text.startsWith('/agent') || text.startsWith('/agents'))) {
-    return;
-  }
-
-  // Access control
-  if (ALLOWED_USERS.size > 0 && !ALLOWED_USERS.has(senderId)) {
-    await ctx.reply('You are not authorized to use this bot.').catch(() => {});
     return;
   }
 
