@@ -5,7 +5,7 @@
  * - Claude assistant with per-chat conversation history
  * - Multi-LLM: Claude, Gemini, OpenAI, Minds AI (per-chat switching)
  * - Quidli Connect API: lookup wallets, send tokens, reputation scores
- * - Per-user Quidli API keys: /connect <key> to use your own Smart Send wallet
+ * - Per-user Quidli API keys: /connect <key> to use your own Connect wallet
  * - Scheduled & conditional drops (survive restarts via SQLite)
  * - Channel watchers: drop tokens to whoever types a trigger phrase first
  * - Minds AI handoff: Mind plans, Claude executes on confirmation
@@ -173,7 +173,7 @@ You are TeleCentaur, a Telegram bot that sends crypto tokens to people using Qui
 - Be concise. One sentence for success, one sentence for failure.
 
 ## Checking balance (connect_drop_balance)
-- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Smart Send wallet.
+- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Connect wallet.
 - Balances come back as balanceInWei with a decimals field — divide before showing a human number, and use the symbol from the response.
 - Before a drop that looks large, or after a drop fails for funding reasons, check the balance and say plainly what's short — the token or the gas.
 - Do NOT check balance before every routine drop; it's an extra call and most drops are fine.
@@ -2896,8 +2896,8 @@ tg.command('connect', async (ctx) => {
   setUserApiKey(ctx.from.id, apiKey);
   // Awaited so the guardrail question below arrives after this, not before.
   await ctx.reply(
-    '✅ Connected! Drops will now use your Smart Send wallet.\n\n' +
-    '⚠️ Your API key only has access to your Smart Send balance — not your main wallet. ' +
+    '✅ Connected! Drops will now use your Connect wallet.\n\n' +
+    '⚠️ Your API key only has access to your Connect wallet balance — not your main wallet. ' +
     'DM /revoke anytime to disconnect, and you can revoke the key itself at connect.quid.li.\n\n' +
     HOST_ACCESS_NOTE + scrubNote(scrubbed)
   ).catch(() => {});
@@ -2942,7 +2942,7 @@ async function handleBalance(ctx) {
   try { bal = JSON.parse(await mcpCallTool('connect_drop_balance', { chainId: picked.chain.id }, key)); }
   catch (err) { return ctx.reply(`⚠️ Couldn't read the balance from Quidli Connect: ${String(err.message).slice(0, 150)}. Try again in a minute.`).catch(() => {}); }
   if (Number(bal?.httpStatus) >= 400 || !bal?.walletAddress) {
-    return ctx.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is Smart Send on at https://connect.quid.li?`).catch(() => {});
+    return ctx.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is API access enabled at https://connect.quid.li?`).catch(() => {});
   }
   const who = senderApiKey ? 'Your Connect wallet' : "The bot's wallet (the host Connect key)";
   // Discord markdown in the shared text: bold and code marks read as literal
@@ -4049,9 +4049,9 @@ async function handleChatMessage(ctx) {
   // Build context prefix
   const senderApiKey = getUserApiKey(senderId);
   const walletNote = senderApiKey
-    ? '[User has a personal Quidli API key connected — drops will use their Smart Send wallet]'
+    ? '[User has a personal Quidli API key connected — drops will use their Connect wallet]'
     : isOwner
-      ? '[User is the bot owner — drops will use the host Smart Send wallet]'
+      ? '[User is the bot owner — drops will use the host Connect wallet]'
       : `[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me /connect <your-api-key> to link their Quidli account (get a key at connect.quid.li). Do not proceed with any token transfer.${hostKeyOwnerNote()}]`;
 
   const now = new Date();

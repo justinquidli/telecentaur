@@ -196,7 +196,7 @@ test('Link Connect → paste → deleted, checked, stored, checklist updated', a
   api = [];
   await tg.handleUpdate(tap(ALICE, 'setup:connect'));
   const edit = api.find((c) => c.method === 'editMessageText');
-  assert.match(edit.payload.text, /connect\.quid\.li[\s\S]*Smart Send[\s\S]*Paste it here/);
+  assert.match(edit.payload.text, /connect\.quid\.li[\s\S]*Enable API access[\s\S]*Paste it here/);
   assert.deepEqual(buttonsOf(edit), ['setup:cancel']);
   api = [];
   await tg.handleUpdate(text(ALICE, KEY));

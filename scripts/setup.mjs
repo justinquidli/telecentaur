@@ -137,6 +137,18 @@ export async function checkTelegram(token, fetchImpl = fetch) {
  * One read of the bot's pending messages. 409 means another program is
  * reading them (the bot already running, or a webhook).
  */
+export const OWNER_FOUND_TEXT = "✅ Got it: you're this bot's owner. Head back to your terminal to finish setup.";
+
+// Replies in the owner's chat once setup has seen their tap.
+export async function tellOwner(token, chatId, fetchImpl = fetch) {
+  const res = await fetchImpl(`${TELEGRAM_API}/bot${token}/sendMessage`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, text: OWNER_FOUND_TEXT }),
+  });
+  return res.ok;
+}
+
 export async function readUpdates(token, { offset, timeout = 0 } = {}, fetchImpl = fetch) {
   // No allowed_updates here: Telegram remembers it for later calls, the bot's included.
   const q = new URLSearchParams({ timeout: String(timeout) });
@@ -239,8 +251,8 @@ async function findOwner(token, username) {
   if (!first.ok) { bad(first.why); return null; }
   let offset = first.updates.length ? first.updates.at(-1).update_id + 1 : undefined;
   console.log(`  Open this link in Telegram and press ${b('Start')}:\n\n    https://t.me/${username}?start=${code}\n`);
-  process.stdout.write('  Waiting for your message');
-  for (let i = 0; i < 15; i++) {
+  process.stdout.write('  Waiting for your message (up to 10 minutes)');
+  for (let i = 0; i < 30; i++) {
     const r = await readUpdates(token, { offset, timeout: 20 });
     if (!r.ok) { process.stdout.write('\n'); bad(r.why); return null; }
     if (r.updates.length) offset = r.updates.at(-1).update_id + 1;
@@ -249,12 +261,14 @@ async function findOwner(token, username) {
       process.stdout.write('\n');
       // Mark the message as read, so the bot doesn't answer it when it starts.
       await readUpdates(token, { offset }).catch(() => {});
+      // Say so in Telegram too, so the tap doesn't look like it did nothing.
+      await tellOwner(token, found[0].id).catch(() => {});
       return found[0];
     }
     process.stdout.write('.');
   }
   process.stdout.write('\n');
-  bad('No message arrived.');
+  bad('No message arrived in 10 minutes.');
   return null;
 }
 
@@ -317,7 +331,7 @@ async function main() {
 
   // 3. Connect
   console.log(`\n${b('3/4 Quidli Connect')}`);
-  console.log('  Sign in at https://connect.quid.li, create an API key, and turn on Smart Send.\n');
+  console.log('  Sign in at https://connect.quid.li and tap Enable API access to get your key.\n');
   for (;;) {
     v.QUIDLI_API_KEY = await askSecret('  Connect API key', existing.get('QUIDLI_API_KEY'));
     if (!v.QUIDLI_API_KEY) continue;
@@ -336,7 +350,7 @@ async function main() {
     v.DEFAULT_CHAIN = picked.slug;
 
     const r = chain.sponsored ? me : await checkConnect(v.QUIDLI_API_KEY, fetch, chain);
-    if (!r.smartSendWallet) { bad('Smart Send looks off. Turn it on at https://connect.quid.li → Smart Send before the bot sends anything.'); break; }
+    if (!r.smartSendWallet) { bad('API access looks off. Enable it at https://connect.quid.li before the bot sends anything.'); break; }
     if (chain.sponsored) ok(`Sends come from ${r.smartSendWallet}. Fund it with what you'll send (gas is sponsored on Base).`);
     else {
       ok(`Sends come from ${r.smartSendWallet} on ${chain.name}. Fund it with what you'll send.`);
