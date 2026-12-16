@@ -5,7 +5,7 @@
  * - Claude assistant with per-chat conversation history
  * - Multi-LLM: Claude, Gemini, OpenAI, Minds AI (per-chat switching)
  * - Quidli Connect API: lookup wallets, send tokens, reputation scores
- * - Per-user Quidli API keys: /connect <key> to use your own Smart Send wallet
+ * - Per-user Quidli API keys: /connect <key> to use your own Connect wallet
  * - Scheduled & conditional drops (survive restarts via SQLite)
  * - Channel watchers: drop tokens to whoever types a trigger phrase first
  * - Minds AI handoff: Mind plans, Claude executes on confirmation
@@ -47,6 +47,8 @@ import {
   createKeySharing, SHAREABLE_PROVIDERS, parseShareArgs, shareProviderName, relinkEndsShares, sharedKeyLog,
   formatShareList, sharedWithYouText, shareEndedText,
 } from './key-sharing.js';
+import { createSetupFlow, createAutoPrompt, setupState, handoffText, WELCOME_INTRO } from './onboarding.js';
+import { checkConnect, checkAiKey, checkBankr } from './key-checks.js';
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -172,7 +174,7 @@ You are TeleCentaur, a Telegram bot that sends crypto tokens to people using Qui
 - Be concise. One sentence for success, one sentence for failure.
 
 ## Checking balance (connect_drop_balance)
-- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Smart Send wallet.
+- Use connect_drop_balance to answer "what's my balance", "how much do I have", "can I afford X". It takes a chainId (8453 = Base) and returns native and ERC-20 balances for the sender's Connect wallet.
 - Balances come back as balanceInWei with a decimals field — divide before showing a human number, and use the symbol from the response.
 - Before a drop that looks large, or after a drop fails for funding reasons, check the balance and say plainly what's short — the token or the gas.
 - Do NOT check balance before every routine drop; it's an extra call and most drops are fine.
@@ -817,6 +819,7 @@ function setUserMindsBuilderKey(telegramId, apiKey) {
 // list lives here in code. Publishing base + agents means a user's existing
 // commands can't be lost by adding an agent.
 const BASE_COMMANDS = [
+  { command: 'setup', description: 'Set up step by step: Connect, AI, Bankr' },
   { command: 'agents', description: 'List your agents' },
   { command: 'agent', description: 'Create or manage an agent' },
   { command: 'connect', description: 'Link your Quidli API key' },
@@ -2670,7 +2673,7 @@ const tg = new Telegraf(TELEGRAM_TOKEN, { handlerTimeout: Infinity });
 const BOT_COMMANDS = new Set([
   'start', 'connect', 'guard', 'balance', 'bal', 'revoke', 'minds', 'minds_remove',
   'agents', 'agent', 'llm', 'bankr', 'bankr_remove', 'llm_remove', 'confirm', 'cancel',
-  'llm_share', 'llm_unshare', 'llm_shares',
+  'llm_share', 'llm_unshare', 'llm_shares', 'setup',
 ]);
 
 // Did this group message speak to this bot: one of its commands (bare or
@@ -2717,6 +2720,133 @@ async function accessGateMiddleware(ctx, next) {
 }
 
 tg.use(accessGateMiddleware);
+
+// ── Guided setup (/setup) ─────────────────────────────────────────────────────
+// See onboarding.js. A checklist in the DM with a button per missing item;
+// after a tap, the member's next DM is taken as that key: checked with one
+// small real request, stored exactly as /connect, /llm or /bankr would, and
+// deleted from the chat. All of it sits behind the access gate, so nobody it
+// refuses ever sees the checklist or gets a key stored.
+
+const autoSetupPrompt = createAutoPrompt({ db });
+
+// What the checklist shows for this person.
+function setupFacts(userId, username) {
+  const id = String(userId);
+  const isOwner = !!BOT_OWNER_ID && id === String(BOT_OWNER_ID);
+  return {
+    connect: getUserApiKey(id) ? 'linked' : (isOwner && QUIDLI_API_KEY ? 'host' : 'missing'),
+    ownAi: SHAREABLE_PROVIDERS.filter((p) => getOwnLlmKeyFor(id, p)),
+    sharedAi: SHAREABLE_PROVIDERS.map((p) => keySharing.sharedKeyFor(id, p)).filter(Boolean)
+      .map((k) => ({ provider: k.provider, sharerName: shareName(k.sharedFrom) })),
+    hostAi: mayUseHostKey(id, username) && [...HOST_KEY_PROVIDERS].some((p) => hostKeyFor(p)),
+    bankr: !!getUserBankrKey(id) || (isOwner && !!BANKR_API_KEY),
+  };
+}
+
+// Can this person chat on this provider without hitting the host-key refusal?
+function canChatOn(userId, username, provider) {
+  if (getUserLlmKeyFor(userId, provider)) return true;
+  if (provider === 'anthropic' && getUserLlmKeyFor(userId, 'openrouter')) return true;
+  return HOST_KEY_PROVIDERS.has(provider) && mayUseHostKey(userId, username);
+}
+
+// Stores a key from the guided setup the same way its command does.
+async function saveSetupKey(userId, { kind, provider, key, model }, { from, chatId }) {
+  if (kind === 'connect') {
+    setUserApiKey(userId, key);
+    // First setup: ask once, as /connect does.
+    if (getSendGuard(userId)) return {};
+    claimSendGuardQuestion(userId);
+    return { followUps: [sendGuardPrompt('/')] };
+  }
+  if (kind === 'bankr') {
+    setUserBankrKey(userId, key);
+    console.log(`[bankr] key linked for ${userId}`);
+    return {};
+  }
+  const before = getOwnLlmKeyFor(userId, provider);
+  // Nous: keep the model the check found only when the bot's default is gone.
+  setUserLlmKey(userId, provider, key, provider === 'hermes' && model && model !== NOUS_MODEL ? model : null);
+  let note = relinkEndsShares(before, key) ? endKeyShares(from, provider, 'replaced') : '';
+  // This DM runs on an AI they can't use: move it to the one they just linked.
+  if (chatId && !canChatOn(userId, from?.username, getChannelProvider(chatId))) {
+    setChannelProvider(chatId, provider);
+    note = `\nThis chat now runs on it. In a group, say "switch to ${shareProviderName(provider)}" to use it there.${note}`;
+  }
+  return { note };
+}
+
+const setupFlow = createSetupFlow({
+  platform: 'telegram',
+  encKeyEnabled: () => encKey,
+  facts: (userId, c) => setupFacts(userId, c?.from?.username),
+  check: {
+    connect: (key) => checkConnect(key),
+    ai: (provider, key) => checkAiKey(provider, key, { anthropic: CLAUDE_MODEL, openai: OPENAI_MODEL, gemini: GEMINI_MODEL, hermes: NOUS_MODEL }),
+    bankr: (key) => checkBankr(key),
+  },
+  save: saveSetupKey,
+});
+
+// Button rows from onboarding.js → a Telegram inline keyboard.
+function tgButtons(rows) {
+  if (!rows?.length) return {};
+  return { reply_markup: { inline_keyboard: rows.map((r) => r.map((b) => ({ text: b.label, callback_data: b.id }))) } };
+}
+
+// The checklist, in the person's DM. From a group, it goes to their DM and the
+// group gets one line; if the bot can't DM them yet (they never pressed
+// Start), the line links to the bot. auto: only for someone with nothing set
+// up, at most once a day; returns false when nothing was shown.
+async function offerSetup(ctx, { auto = false } = {}) {
+  const from = ctx.from;
+  if (auto && !(setupState(setupFacts(from.id, from.username)).newcomer && autoSetupPrompt.claim(from.id))) return false;
+  const view = await setupFlow.checklist(from.id, { intro: auto ? WELCOME_INTRO : '' }, { from, chatId: from.id });
+  if (ctx.chat?.type === 'private') {
+    await ctx.reply(view.text, tgButtons(view.buttons)).catch(() => {});
+    return true;
+  }
+  const sent = await ctx.telegram.sendMessage(from.id, view.text, tgButtons(view.buttons)).then(() => true).catch(() => false);
+  const startLink = tg.botInfo?.username ? `https://t.me/${tg.botInfo.username}?start=setup` : '';
+  await ctx.reply(handoffText({ platform: 'telegram', sent, startLink })).catch(() => {});
+  return true;
+}
+
+// A DM while the person is waiting to paste a key: that message is the key.
+// Called first thing by handleChatMessage, so commands (registered above it)
+// still run as usual. Returns true when the message was taken.
+async function takeSetupPaste(ctx) {
+  const msg = ctx.message;
+  if (!ctx.from || msg?.chat?.type !== 'private' || typeof msg.text !== 'string' || !setupFlow.hasPending(ctx.from.id)) return false;
+  ctx.sendChatAction('typing').catch(() => {});
+  const out = await setupFlow.receive(ctx.from.id, msg.text, { scrub: () => scrubCredentialMessage(ctx) }, { from: ctx.from, chatId: msg.chat.id });
+  if (!out) return false;
+  for (const v of out.views) await ctx.reply(v.text, tgButtons(v.buttons)).catch(() => {});
+  return true;
+}
+
+tg.command('setup', (ctx) => offerSetup(ctx).catch((err) => console.error('[setup] error:', err.message)));
+
+// Checklist buttons. They only ever appear in the person's own DM.
+tg.action(/^setup:/, async (ctx) => {
+  if (ctx.chat?.type !== 'private') {
+    await ctx.answerCbQuery('Setup happens in a private chat with me: send /setup there.').catch(() => {});
+    return;
+  }
+  await ctx.answerCbQuery().catch(() => {});
+  let view;
+  try {
+    view = await setupFlow.press(ctx.from.id, ctx.callbackQuery.data, { from: ctx.from, chatId: ctx.chat.id });
+  } catch (err) {
+    console.error('[setup] button error:', err.message);
+    return;
+  }
+  if (!view) return;
+  await ctx.editMessageText(view.text, tgButtons(view.buttons))
+    .catch((err) => (/not modified/i.test(err?.description ?? err?.message ?? '') ? null : ctx.reply(view.text, tgButtons(view.buttons))))
+    .catch(() => {});
+});
 
 // ── DM / private chat commands ────────────────────────────────────────────────
 
@@ -2768,8 +2898,8 @@ tg.command('connect', async (ctx) => {
   setUserApiKey(ctx.from.id, apiKey);
   // Awaited so the guardrail question below arrives after this, not before.
   await ctx.reply(
-    '✅ Connected! Drops will now use your Smart Send wallet.\n\n' +
-    '⚠️ Your API key only has access to your Smart Send balance — not your main wallet. ' +
+    '✅ Connected! Drops will now use your Connect wallet.\n\n' +
+    '⚠️ Your API key only has access to your Connect wallet balance — not your main wallet. ' +
     'DM /revoke anytime to disconnect, and you can revoke the key itself at connect.quid.li.\n\n' +
     HOST_ACCESS_NOTE + scrubNote(scrubbed)
   ).catch(() => {});
@@ -2814,7 +2944,7 @@ async function handleBalance(ctx) {
   try { bal = JSON.parse(await mcpCallTool('connect_drop_balance', { chainId: picked.chain.id }, key)); }
   catch (err) { return ctx.reply(`⚠️ Couldn't read the balance from Quidli Connect: ${String(err.message).slice(0, 150)}. Try again in a minute.`).catch(() => {}); }
   if (Number(bal?.httpStatus) >= 400 || !bal?.walletAddress) {
-    return ctx.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is Smart Send on at https://connect.quid.li?`).catch(() => {});
+    return ctx.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is API access enabled at https://connect.quid.li?`).catch(() => {});
   }
   const who = senderApiKey ? 'Your Connect wallet' : "The bot's wallet (the host Connect key)";
   // Discord markdown in the shared text: bold and code marks read as literal
@@ -3457,8 +3587,11 @@ tg.start(async (ctx) => {
   // A share link: /llm_share <provider> in a DM makes one.
   if (payload.startsWith('share_') && ctx.chat.type === 'private') return redeemShareLink(ctx, payload.slice('share_'.length));
 
+  // The link the bot posts in a group when it can't DM someone their setup yet.
+  if (payload === 'setup' && ctx.chat.type === 'private') return offerSetup(ctx);
+
   if (!payload.startsWith('claim_')) {
-    return ctx.reply(
+    const welcome = ctx.reply(
       "I'm TeleCentaur, your crypto-sending assistant. Mention me in a group or DM me to send USDC, check wallets, and more.\n\n" +
       'DM /connect <your-api-key> to link your own Quidli wallet — get a key at connect.quid.li\n' +
       'DM /llm <provider> <key> to run on your own AI key, and /llm_share <provider> to let your team use it\n' +
@@ -3466,6 +3599,10 @@ tg.start(async (ctx) => {
       '📄 Send a PDF (with a caption, or mention me in a group) and I\'ll read it. While a document is in the chat, ' +
       'any transfer I start waits for you to send /confirm <code>.'
     );
+    // In a DM, the setup checklist follows, so a newcomer can start right away.
+    if (ctx.chat.type !== 'private') return welcome;
+    await welcome.catch(() => {});
+    return offerSetup(ctx);
   }
 
   const claimId = payload.slice('claim_'.length);
@@ -3616,6 +3753,8 @@ tg.command('cancel', (ctx) => handleConfirmCommand(ctx, 'cancel').catch((err) =>
 // Handles plain text and documents (PDFs, with the caption as the message).
 
 async function handleChatMessage(ctx) {
+  // A key pasted after a /setup button: stored, never sent to the AI.
+  if (await takeSetupPaste(ctx)) return;
   const msg = ctx.message;
   const senderId = String(msg.from.id);
   const chatId = msg.chat.id;
@@ -3769,6 +3908,11 @@ async function handleChatMessage(ctx) {
     }
   }
 
+  // ── First time here ──────────────────────────────────────────────────────────
+  // Nothing linked and no AI they can use: the setup checklist (in their DM),
+  // not the error below. Once a day at most; after that, the error as before.
+  if (await offerSetup(ctx, { auto: true })) return;
+
   // ── Host-key protection ──────────────────────────────────────────────────────
   // The host's LLM keys are spendable only by the owner or explicitly authorized
   // handles. Everyone else must have their own key FOR THE PROVIDER IN USE — a
@@ -3907,9 +4051,9 @@ async function handleChatMessage(ctx) {
   // Build context prefix
   const senderApiKey = getUserApiKey(senderId);
   const walletNote = senderApiKey
-    ? '[User has a personal Quidli API key connected — drops will use their Smart Send wallet]'
+    ? '[User has a personal Quidli API key connected — drops will use their Connect wallet]'
     : isOwner
-      ? '[User is the bot owner — drops will use the host Smart Send wallet]'
+      ? '[User is the bot owner — drops will use the host Connect wallet]'
       : `[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me /connect <your-api-key> to link their Quidli account (get a key at connect.quid.li). Do not proceed with any token transfer.${hostKeyOwnerNote()}]`;
 
   const now = new Date();

@@ -26,11 +26,12 @@ This repo is the code, not a hosted service. Every copy someone runs is a separa
 - **Check reputation scores** — get a composite web3 reputation score (Neynar, Lens, Ethos)
 - **Check who you trust** — reply to someone and ask "is this my co-founder?"; the bot checks your onchain trust graph by their account ID, not their display name ([details](#replying-to-a-message))
 - **Send guardrail** — you choose whether sends wait for `/confirm`: never, always, or when you're replying to someone ([details](#send-guardrail))
-- **Check your balance** — native and ERC-20 balances for your Smart Send wallet, so the bot can tell you what's short before a drop fails. Which tokens show up is Connect's call; a token it doesn't report reads as zero. In a group it only says whether you can cover a send; ask in a DM for the amounts. `/balance` (or `/balance solana`) shows the amounts, privately. On Solana it also says whether there's enough SOL for fees (keep about 0.01 SOL): a send with no SOL is stopped before it goes out, and low SOL gets a heads-up
+- **Check your balance** — native and ERC-20 balances for your Connect wallet, so the bot can tell you what's short before a drop fails. Which tokens show up is Connect's call; a token it doesn't report reads as zero. In a group it only says whether you can cover a send; ask in a DM for the amounts. `/balance` (or `/balance solana`) shows the amounts, privately. On Solana it also says whether there's enough SOL for fees (keep about 0.01 SOL): a send with no SOL is stopped before it goes out, and low SOL gets a heads-up
 - **Schedule drops** — send tokens at a future time, surviving bot restarts
 - **Conditional drops** — "if BTC is above $100k, send 1 USDC to @alice" — evaluated automatically using real-time web search
 - **Channel watchers** — send tokens to the first person who types a trigger phrase in a group
 - **Cancel / reschedule** — manage pending scheduled drops and watchers
+- **Guided setup** — first time? DM `/setup`. A checklist with a button for each key: tap, paste the key, done. No commands to learn ([details](#per-user-api-keys))
 - **Per-user API keys** — users can DM `/connect <key>` to link their own Quidli account
 - **Named agents** — create several agents, address them as `/tim`, `/max`, each with its own conversation
 - **Multiplayer** — in a group, everyone's agents work side by side; each runs on its owner's keys
@@ -88,7 +89,7 @@ Setup asks for your keys and checks each one as you go:
 
 1. **Telegram bot token.** Message [@BotFather](https://t.me/BotFather), send `/newbot` and follow the prompts. Setup shows the bot's @username so you know it's the right one.
 2. **An AI key.** Pick a provider: Anthropic (recommended), OpenAI, Google Gemini or Nous Portal. Setup checks the key with a tiny real request, so a key without credit is caught before the bot starts.
-3. **Quidli Connect API key**, from [connect.quid.li](https://connect.quid.li). Turn on Smart Send there. Setup also asks for your default chain.
+3. **Quidli Connect API key**, from [connect.quid.li](https://connect.quid.li). Tap **Enable API access** there. Setup also asks for your default chain.
 4. **Your Telegram account.** Setup gives you a link to your bot. Press Start and it reads your user ID from that message, then offers to let only you use the bot for now.
 
 It also makes the encryption key and writes everything to `.env` on your machine. Already have a `.env`? Setup keeps what's there and asks before changing anything. Then start the bot with `npm start` (or pm2, below).
@@ -131,11 +132,11 @@ The bot needs `TELEGRAM_TOKEN` and the key for the provider `DEFAULT_LLM_PROVIDE
 | `TELEGRAM_ALLOWED_USERS` | — | Comma-separated Telegram user IDs allowed to use the bot: every command, chat, PDF and button. The owner is always allowed. Empty = everyone |
 | `SYSTEM_PROMPT` | — | Override the default system prompt |
 
-### 3. Enable Smart Send (for token drops)
+### 3. Enable API access and fund your Connect wallet
 
 1. Log in at [connect.quid.li](https://connect.quid.li)
-2. Go to **Smart Send** and toggle it on
-3. Fund the Smart Send wallet with tokens and ETH for gas
+2. Tap **Enable API access** and copy your key
+3. Fund your Connect wallet with the tokens you will send. Gas is sponsored on Base; on other chains keep some of the chain's gas token there too
 
 ### 4. Install and run
 
@@ -261,7 +262,7 @@ In a DM they get it every time. In a group they get it only when they speak to t
 **Tips to pass on to your users.** The bot already mentions some of these when a key is linked.
 - **Bankr:** restrict the key to your server's public IP address at bankr.bot/api, so a stolen key doesn't work anywhere else. Give users the IP to use.
 - **LLM keys:** set a spending limit with the provider.
-- **Wallets:** keep only what they're comfortable with in the Smart Send and Bankr wallets these keys control.
+- **Wallets:** keep only what they're comfortable with in the Connect and Bankr wallets these keys control.
 
 ## Sharing your keys
 
@@ -298,7 +299,9 @@ Sharing doesn't open a private bot: if `TELEGRAM_ALLOWED_USERS` is set, the othe
 
 ## Per-user API keys
 
-Users can link their own Quidli account so drops use their Smart Send wallet. Send these commands in a **private chat** with the bot:
+**First time? DM `/setup`** (or just `/start`). The bot shows what's linked and gives each missing item a button: Connect (needed to send), an AI (Anthropic, OpenAI, Gemini, Nous Portal with its free tier, or OpenRouter), and Bankr (optional, for swaps). Tap one, and it says where to get the key; paste the key into the chat. The bot checks it with one small request, deletes your message, and stores it encrypted, the same as the commands below. It waits 10 minutes for the key, and Cancel stops it. Someone who messages the bot with nothing set up gets the checklist on their own, at most once a day.
+
+The commands still work. Users can link their own Quidli account so drops use their Connect wallet. Send these commands in a **private chat** with the bot:
 
 ```
 /connect <your-api-key>   — link your Quidli account
@@ -370,7 +373,7 @@ MCP 0.5.8 that was nine tools (the trust tools below came later):
 | `connect_scores_by_account` | single account |
 | `connect_scores_by_username` | single Connect username |
 | `connect_me` | the key owner's own profile — output is redacted, see below |
-| `connect_drop_balance` | Smart Send balances |
+| `connect_drop_balance` | Connect wallet balances |
 | `connect_get_chains` | which chains support which features |
 | `connect_get_price` | x402 list prices |
 
@@ -715,7 +718,7 @@ request, or switch providers — nothing after the cap was executed.
 
 **Bot doesn't respond in groups:** Make sure group privacy mode is disabled. In @BotFather, send `/setprivacy` → select your bot → **Disable**. Then remove and re-add the bot to the group.
 
-**Drop returns 400:** Ensure Smart Send is enabled and funded at [connect.quid.li](https://connect.quid.li).
+**Drop returns 400:** Make sure API access is enabled and your Connect wallet is funded at [connect.quid.li](https://connect.quid.li).
 
 **Lookup, score or balance says a key is needed:** the person asking must link their own key with `/connect <key>` in a DM. The host key (`QUIDLI_API_KEY`) only covers `BOT_OWNER_ID`. If *nobody* gets Connect tools, check `QUIDLI_API_KEY` is set in `.env`: the bot registers Connect's MCP tools only when it has a host key.
 
@@ -767,7 +770,7 @@ Without a linked key, both tools refuse and nothing else about the bot changes.
 - Each user links their own key: DM `/bankr <key>` (`/bankr` alone reports whether one is linked) (create it at bankr.bot/api with Agent API on, Read Only off). `/bankr_remove` unlinks. Keys are stored encrypted like Quidli keys.
 - The owner can set `BANKR_API_KEY` in `.env` as a host key; only `BOT_OWNER_ID` uses it.
 - Paying people still goes through Quidli Connect by default — Bankr can only pay existing Bankr users.
-- `bankr_swap_and_drop` handles every swap. By default it sends the sell amount from the user's Connect Smart Send wallet to their Bankr wallet, swaps there (Wallet API, not the chat agent), sends exactly the received amount back to Connect, then optionally sends recipients an exact `amountPerRecipient` (existing Connect balance counts; the rest stays in Connect) — or everything, only with an explicit `sendAll`. A fixed amount the swap can't cover is refused before anything moves. `source: "bankr"` swaps funds already in Bankr. It stops before moving anything if the Bankr wallet has no gas (`MIN_BANKR_GAS` in `bankr.js`) and tells the user how much to add. Needs both keys (`/connect` for Quidli, `/bankr` for Bankr); the Bankr key needs **Wallet API enabled**. Any failed or uncertain step stops the chain and reports where the funds are; nothing is retried automatically.
+- `bankr_swap_and_drop` handles every swap. By default it sends the sell amount from the user's Connect wallet to their Bankr wallet, swaps there (Wallet API, not the chat agent), sends exactly the received amount back to Connect, then optionally sends recipients an exact `amountPerRecipient` (existing Connect balance counts; the rest stays in Connect) — or everything, only with an explicit `sendAll`. A fixed amount the swap can't cover is refused before anything moves. `source: "bankr"` swaps funds already in Bankr. It stops before moving anything if the Bankr wallet has no gas (`MIN_BANKR_GAS` in `bankr.js`) and tells the user how much to add. Needs both keys (`/connect` for Quidli, `/bankr` for Bankr); the Bankr key needs **Wallet API enabled**. Any failed or uncertain step stops the chain and reports where the funds are; nothing is retried automatically.
 - `bankr_agent` is a money tool: held for confirm while a document is in context, capped at 8 calls per user per 10 min, and a job still running after 2 min is reported as "may still execute", never resubmitted.
 - Explorer links are shown only when Bankr's own response contained them.
 

@@ -266,3 +266,12 @@ test('Nous check: the bot\'s default, upstage/solar-mini-4-5:free, is tried befo
   assert.deepEqual(await checkNous('k', 'tencent/hy4-flash:free', f), { ok: true, model: DEFAULT_NOUS_MODEL }, 'a retired model in .env falls back to the default first');
   assert.deepEqual(tried, [DEFAULT_NOUS_MODEL, DEFAULT_NOUS_MODEL]);
 });
+
+test('setup tells the owner in Telegram once it has seen their tap', async () => {
+  const { tellOwner, OWNER_FOUND_TEXT } = await import('../scripts/setup.mjs');
+  let call;
+  const ok = await tellOwner('T', 42, async (url, init) => { call = { url, body: JSON.parse(init.body) }; return { ok: true }; });
+  assert.equal(ok, true);
+  assert.match(call.url, /\/botT\/sendMessage$/);
+  assert.deepEqual(call.body, { chat_id: 42, text: OWNER_FOUND_TEXT });
+});

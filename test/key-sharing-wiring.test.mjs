@@ -20,8 +20,10 @@ test('every model lookup goes through the resolver (own, then shared); the raw l
   assert.match(src, /function getUserLlmKeyFor\(telegramId, provider\) \{\n {2}return keySharing\.resolveKey\(telegramId, provider\);\n\}/);
   assert.match(src, /createKeySharing\(\{ db, getOwnKey: getOwnLlmKeyFor, allows: \(id\) => accessGate\.allows\(id\) \}\)/);
   const ownUses = [...src.matchAll(/getOwnLlmKeyFor\(/g)].length;
-  // its definition and /llm's "before" (plus the store above): nothing that runs a model
-  assert.equal(ownUses, 2);
+  // its definition, /llm's "before", and /setup's checklist and "before": nothing that runs a model
+  assert.equal(ownUses, 4);
+  assert.match(src, /ownAi: SHAREABLE_PROVIDERS\.filter\(\(p\) => getOwnLlmKeyFor\(id, p\)\)/);
+  assert.match(src, /const before = getOwnLlmKeyFor\(userId, provider\);\n[\s\S]{0,400}relinkEndsShares\(before, key\) \? endKeyShares\(from, provider, 'replaced'\)/);
   assert.match(handler('llm'), /const before = getOwnLlmKeyFor\(ctx\.from\.id, provider\);/);
 });
 
