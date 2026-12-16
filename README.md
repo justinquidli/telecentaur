@@ -126,9 +126,9 @@ The bot needs `TELEGRAM_TOKEN` and the key for the provider `DEFAULT_LLM_PROVIDE
 | `CLAUDE_MODEL` | — | Defaults to `claude-sonnet-4-6` |
 | `GEMINI_MODEL` | — | Defaults to `gemini-2.0-flash` |
 | `OPENAI_MODEL` | — | Defaults to `gpt-4o` |
-| `NOUS_MODEL` | — | Defaults to `tencent/hy4-flash:free` (free tier, supports tool calling) |
+| `NOUS_MODEL` | — | Defaults to `upstage/solar-mini-4-5:free` (free tier, supports tool calling) |
 | `HOST_KEY_ALLOWED_USERS` | — | Handles/IDs allowed to spend the host's LLM keys. Empty = owner only |
-| `TELEGRAM_ALLOWED_USERS` | — | Comma-separated Telegram user IDs allowed to use the bot. Empty = everyone |
+| `TELEGRAM_ALLOWED_USERS` | — | Comma-separated Telegram user IDs allowed to use the bot: every command, chat, PDF and button. The owner is always allowed. Empty = everyone |
 | `SYSTEM_PROMPT` | — | Override the default system prompt |
 
 ### 3. Enable Smart Send (for token drops)
@@ -233,7 +233,13 @@ Your users link their own keys to your bot (`/connect`, `/bankr`, `/llm`, `/mind
 
 **Check it's on.** The startup log says `Key storage: encrypted (AES-256-GCM)`. `OFF` means the master key isn't set.
 
-**Keep the bot to your chats.** Anyone can find a Telegram bot by its username, message it and link their keys to it. Set `TELEGRAM_ALLOWED_USERS` to the IDs of the people it's for. To stop strangers adding it to their groups, add it to yours first, then send [@BotFather](https://t.me/BotFather) `/setjoingroups`, pick the bot and choose **Disable**.
+**Keep the bot to your chats.** Anyone can find a Telegram bot by its username, message it and link their keys to it. Set `TELEGRAM_ALLOWED_USERS` to the IDs of the people it's for (you, as `BOT_OWNER_ID`, are always allowed). It covers everything: every command (`/connect`, `/llm`, `/balance`, `/confirm` and the rest), chat, PDFs and buttons. To stop strangers adding it to their groups, add it to yours first, then send [@BotFather](https://t.me/BotFather) `/setjoingroups`, pick the bot and choose **Disable**.
+
+**What everyone else sees.** Only this, with nothing about you or how the bot is set up:
+
+> This is a private copy of TeleCentaur, open only to people its owner has added. To use it yourself, set up your own copy (about 10 minutes): https://github.com/justinquidli/telecentaur#setup
+
+In a DM they get it every time. In a group they get it only when they speak to the bot (a command, a mention or a reply to it), and at most once an hour. They can still receive tokens: they can win a [watcher](#channel-watchers), be included in a send to everyone in the group, and open a claim link sent to them.
 
 **You can read your users' keys.** Encryption protects them from anyone who gets the database without the master key. It can't protect them from you, or from anyone who gets into the machine, because the bot needs the real key to act for the user. The bot tells users this when they link a key, and suggests they only link keys to bots they trust.
 
@@ -256,6 +262,20 @@ Your users link their own keys to your bot (`/connect`, `/bankr`, `/llm`, `/mind
 - **Bankr:** restrict the key to your server's public IP address at bankr.bot/api, so a stolen key doesn't work anywhere else. Give users the IP to use.
 - **LLM keys:** set a spending limit with the provider.
 - **Wallets:** keep only what they're comfortable with in the Smart Send and Bankr wallets these keys control.
+
+## Sharing your keys
+
+The AI keys in `.env` are yours. Only you (`BOT_OWNER_ID`) can use them until you add people.
+
+To let someone use them, add their Telegram @handle or user ID to `HOST_KEY_ALLOWED_USERS` and restart the bot:
+
+```
+HOST_KEY_ALLOWED_USERS=@alice,123456789
+```
+
+Everyone on this list spends your credits with the AI provider. Set a spending limit with the provider before you add anyone.
+
+If `TELEGRAM_ALLOWED_USERS` is set, they must be on that list too. Anyone else who can use the bot needs their own AI key (`/llm`). More in [Who can use the host's keys](#who-can-use-the-hosts-keys).
 
 ## Per-user API keys
 
@@ -559,13 +579,13 @@ key. There's no host-level OpenRouter key: it's per-user only, so each person DM
 
 `switch to nous` (or `/nous`) routes through [Nous Portal](https://portal.nousresearch.com), an
 OpenAI-compatible gateway to 200+ models under one key. Set `NOUS_API_KEY` to give everyone the
-host default (`NOUS_MODEL`, defaults to `tencent/hy4-flash:free` — free tier and supports tool calling).
+host default (`NOUS_MODEL`, defaults to `upstage/solar-mini-4-5:free` — free tier and supports tool calling).
 
 Users can bring their own key and choose any model by DMing the bot:
 
 ```
 /llm nous <your-nous-key> anthropic/claude-sonnet-4.6
-/llm nous <your-nous-key> tencent/hy4-flash:free
+/llm nous <your-nous-key> upstage/solar-mini-4-5:free
 ```
 
 Model slugs are vendor-prefixed; free variants end in `:free`. Portal serves models from every

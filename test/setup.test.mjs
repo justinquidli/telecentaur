@@ -246,3 +246,23 @@ test('a new .env starts from .env.example: placeholders and the chosen key are f
   assert.ok(!out.includes('# Added by'), 'every key already had a line');
   assert.equal(out.split('\n').length, example.split('\n').length, 'nothing added or lost');
 });
+
+test('Nous check: the bot\'s default, upstage/solar-mini-4-5:free, is tried before other free models', async () => {
+  const { DEFAULT_NOUS_MODEL } = await import('../scripts/setup.mjs');
+  assert.equal(DEFAULT_NOUS_MODEL, 'upstage/solar-mini-4-5:free');
+  const botSrc = (await import('node:fs')).readFileSync(new URL('../bot.js', import.meta.url), 'utf8');
+  assert.match(botSrc, /NOUS_MODEL = 'upstage\/solar-mini-4-5:free'/, 'bot.js and setup agree on the default');
+  assert.doesNotMatch(botSrc, /hy4-flash/, 'the removed model is gone');
+  const tried = [];
+  const f = async (url, init = {}) => {
+    if (!init.method) return reply(200, { data: [
+      { id: 'a/other:free', supported_parameters: ['tools'] },
+      { id: DEFAULT_NOUS_MODEL, supported_parameters: ['tools'] },
+    ] });
+    tried.push(JSON.parse(init.body).model);
+    return reply(200, { choices: [{ message: {} }] });
+  };
+  assert.deepEqual(await checkNous('k', undefined, f), { ok: true, model: DEFAULT_NOUS_MODEL });
+  assert.deepEqual(await checkNous('k', 'tencent/hy4-flash:free', f), { ok: true, model: DEFAULT_NOUS_MODEL }, 'a retired model in .env falls back to the default first');
+  assert.deepEqual(tried, [DEFAULT_NOUS_MODEL, DEFAULT_NOUS_MODEL]);
+});
