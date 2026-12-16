@@ -161,8 +161,9 @@ last pushed to `main`.
 2. moves to the release, and reinstalls packages only if `package.json` / `package-lock.json`
    changed;
 3. checks the new code (`node --check bot.js`, `npm test`) and puts everything back if that fails;
-4. restarts into it — under pm2 only, since pm2 brings the bot back. Anything already sending
-   finishes first. Not under pm2, you get a message asking you to restart.
+4. restarts into it — under pm2 only, since pm2 brings the bot back. It waits until nothing is
+   being sent, checking again every minute. Not under pm2, you get a
+   message asking you to restart.
 
 After the restart the owner (`BOT_OWNER_ID`) gets a DM saying which release is running and what
 changed. Problems are DMed too, once each.
@@ -333,12 +334,10 @@ attestation from the key owner's wallet — and are offered only because they ar
 `/confirm <code>`, whether or not a document is in the conversation. Any other write tool Connect
 adds stays withheld until someone deliberately adds it to that set.
 
-**Trusting a group.** Connect attests one identity per call, so "trust everyone in core at level 80,
-context team:quidli" would otherwise mean one `/confirm` per person. The bot's own `trust_many`
-tool holds the whole list (up to 25) behind **one** `/confirm`, then calls `connect_trust_create`
-for each person in turn. Each is still its own transaction on Base, paid in ETH by your Connect wallet.
-The member list comes from `telegram_get_chat_members` (people the bot has seen post in the chat). A failure part way through is reported per person and
-the rest still run. Logic in `held-actions.js` (`validateTrustBatch`); tests in
+**Trusting a group.** Asking for several people one by one would mean one `/confirm` per person. The bot's own `trust_many`
+tool holds the whole list (up to 25) behind **one** `/confirm`, then sends it to `connect_trust_create`
+in a single call: one transaction on Base, paid in ETH by your Connect wallet. The member list comes from `telegram_get_chat_members` (people the bot has seen post in the chat)`.
+The reply says who was newly trusted, who already was, and whose wallet Connect is still setting up (ask again in a minute for them). Logic in `held-actions.js` (`validateTrustBatch`); tests in
 `test/trust-batch.test.mjs`.
 
 How it works:

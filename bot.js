@@ -3797,7 +3797,15 @@ tg.launch({
     dir: fileURLToPath(new URL('.', import.meta.url)),
     mode: AUTO_UPDATE,
     canRestart: supervised(),
-    restart: () => shutdown.shutdown('update'),
+    // Never restart mid-send.
+    restart: function restartWhenIdle() {
+      if (shutdown.inflightCount > 0) {
+        console.log('[update] new release installed; waiting for running work to finish before restarting');
+        setTimeout(restartWhenIdle, 60_000);
+        return;
+      }
+      shutdown.shutdown('update');
+    },
     notifyOwner: (t) => (BOT_OWNER_ID ? tg.telegram.sendMessage(BOT_OWNER_ID, t).then(() => {}) : Promise.resolve()).catch(() => {}),
   });
   console.log(`   Updates: ${!updater.enabled ? 'off (AUTO_UPDATE=false)' : String(AUTO_UPDATE).toLowerCase() === 'notify' ? 'owner is told about new releases' : supervised() ? 'new releases installed daily, then restarted' : 'new releases installed daily; restart to run them (not under pm2)'}`);
