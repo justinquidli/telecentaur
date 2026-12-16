@@ -5,6 +5,15 @@
 
 A Claude-powered Telegram bot with [Quidli Connect](https://connect.quid.li) integration. Send tokens, look up wallets, and check reputation scores — all in plain English, directly in Telegram.
 
+## Your own copy, your own keys
+
+This repo is the code, not a hosted service. Every copy someone runs is a separate bot with its own Telegram account, its own keys and its own database. Copies share nothing with each other: your keys only reach the copy you link them to. The copy Quidli runs, [@TeleCentaurBot](https://t.me/TeleCentaurBot), is a demo for trying it out.
+
+- **To use it in your own chats, run your own copy** ([Setup](#setup)). Your keys then stay on your machine.
+- **Whoever runs a copy can read the keys linked to it.** People link their Connect key (it can send from their wallet), their Bankr key and their AI keys. Encryption doesn't stop the person running the bot from reading them (see [Securing your bot](#securing-your-bot)). Only link your keys to a copy run by you or someone you trust.
+- **The bot's own keys are only for you.** Its AI keys and Connect key work for `BOT_OWNER_ID` and anyone you allow ([Who can use the host's keys](#who-can-use-the-hosts-keys)). Everyone else brings their own.
+- **Keep your copy to your own chats**, unless you mean to hold other people's keys for them: see [Keep the bot to your chats](#securing-your-bot).
+
 ## What it can do
 
 - **Send tokens** — drop USDC or other tokens to anyone by Telegram handle, email, Twitter, Farcaster, and more
@@ -202,6 +211,8 @@ Your users link their own keys to your bot (`/connect`, `/bankr`, `/llm`, `/mind
 **Set `MASTER_ENCRYPTION_KEY` first.** It's a random secret you generate; it isn't issued by Quidli and isn't your `QUIDLI_API_KEY`. Without it the bot won't store user keys at all: it tells the user why and saves nothing. If you add it to a bot that already stored keys without it (older versions did), the next start encrypts them and logs `[keys] encrypted N key(s) that were stored before MASTER_ENCRYPTION_KEY was set`.
 
 **Check it's on.** The startup log says `Key storage: encrypted (AES-256-GCM)`. `OFF` means the master key isn't set.
+
+**Keep the bot to your chats.** Anyone can find a Telegram bot by its username, message it and link their keys to it. Set `TELEGRAM_ALLOWED_USERS` to the IDs of the people it's for. To stop strangers adding it to their groups, add it to yours first, then send [@BotFather](https://t.me/BotFather) `/setjoingroups`, pick the bot and choose **Disable**.
 
 **You can read your users' keys.** Encryption protects them from anyone who gets the database without the master key. It can't protect them from you, or from anyone who gets into the machine, because the bot needs the real key to act for the user. The bot tells users this when they link a key, and suggests they only link keys to bots they trust.
 
