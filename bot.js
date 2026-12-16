@@ -30,6 +30,7 @@ import {
 import { formatReplyContext } from './reply-context.js';
 import { bankrAgent, createBankrThreads, bankrSwapAndDrop } from './bankr.js';
 import { resolveRecipientsToWallets } from './recipients.js';
+import { findPastedSecret, pastedSecretReply } from './pasted-secrets.js';
 import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { checkEndpointUrl, urlForLog } from './endpoint-guard.js';
@@ -3780,6 +3781,16 @@ async function handleChatMessage(ctx) {
   // Track everyone who messages the bot — in groups (so "everyone" drops work)
   // and in DMs (so resolve_telegram_username can find anyone who's ever messaged the bot directly)
   recordChatMember(chatId, senderId, username);
+
+  // A key with no key command (bare, "!connect KEY", mid-sentence) would reach
+  // watchers, history and the model: delete it and answer here instead
+  // (pasted-secrets.js). Real key commands have their own handlers.
+  const pasted = !/^\/(?:connect|bankr|llm|minds|agent)(?:@\S+)?(?:\s|$)/i.test(text) && findPastedSecret(text);
+  if (pasted) {
+    const deleted = await ctx.deleteMessage().then(() => true).catch(() => false);
+    await ctx.reply(pastedSecretReply(pasted, { prefix: '/', deleted, isPrivate })).catch(() => {});
+    return;
+  }
 
   if (!isPrivate && !isMentioned && !isReplyToBot && !addressesOwnAgent) {
     // An unrecognised /command in a group is usually another bot's, so silence is
