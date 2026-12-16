@@ -70,7 +70,7 @@ In groups, @mention the bot or reply to it. In private chat, just message it dir
 - Node.js 22+
 - A Telegram bot token (from [@BotFather](https://t.me/BotFather))
 - One AI key, from any of: Anthropic (recommended), OpenAI, Google Gemini or Nous Portal (has a free tier). `DEFAULT_LLM_PROVIDER` picks which one the bot runs on
-- A Quidli Connect API key (from [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts))
+- A Quidli Connect API key (from [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents))
 - *(Optional)* Brave Search API key for web search and conditional drops
 - *(Optional)* More AI keys, so chats can switch between providers
 
@@ -89,7 +89,7 @@ Setup asks for your keys and checks each one as you go:
 
 1. **Telegram bot token.** Message [@BotFather](https://t.me/BotFather), send `/newbot` and follow the prompts. Setup shows the bot's @username so you know it's the right one.
 2. **An AI key.** Pick a provider: Anthropic (recommended), OpenAI, Google Gemini or Nous Portal. Setup checks the key with a tiny real request, so a key without credit is caught before the bot starts.
-3. **Quidli Connect API key**, from [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts): tap **Enable API access** to get your key, turn on **Enable payouts**, and add tokens and gas to your **Agent wallet**. Setup also asks for your default chain.
+3. **Quidli Connect API key**, from [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents): tap **Enable API access** to get your key, turn on **Payments**, and add tokens and gas to your **Agent wallet**. Setup also asks for your default chain.
 4. **Your Telegram account.** Setup gives you a link to your bot. Press Start and it reads your user ID from that message, then offers to let only you use the bot for now.
 
 It also makes the encryption key and writes everything to `.env` on your machine. Already have a `.env`? Setup keeps what's there and asks before changing anything. Then start the bot with `npm start` (or pm2, below).
@@ -119,7 +119,7 @@ The bot needs `TELEGRAM_TOKEN` and the key for the provider `DEFAULT_LLM_PROVIDE
 | `TELEGRAM_TOKEN` | ✅ | Bot token from @BotFather |
 | `DEFAULT_LLM_PROVIDER` | — | The AI the bot runs on: `anthropic` (default), `openai`, `gemini`, or `hermes` (Nous Portal; the internal id is still `hermes`, so `nous` is not a valid value here) |
 | AI key | ✅ | One key, for the provider above: `ANTHROPIC_API_KEY` ([console.anthropic.com](https://console.anthropic.com)), `OPENAI_API_KEY` ([platform.openai.com](https://platform.openai.com)), `GEMINI_API_KEY` ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)) or `NOUS_API_KEY` ([portal.nousresearch.com](https://portal.nousresearch.com), one key, 200+ models). Add more to let chats switch. |
-| `QUIDLI_API_KEY` | ✅ | API key from [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts) (tap **Enable API access**) |
+| `QUIDLI_API_KEY` | ✅ | API key from [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents) (tap **Enable API access**) |
 | `MASTER_ENCRYPTION_KEY` | ✅ | A random secret you generate (not a Quidli key): 64 hex chars that encrypt the keys your users link. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Without it the bot runs, but users can't link keys. Back it up — see [Securing your bot](#securing-your-bot) |
 | `BOT_OWNER_ID` | ✅* | Your Telegram user ID. Grants you the host Quidli wallet without `/connect`, **and** is the only account that can use the host's LLM keys by default. Leave it unset and nobody can — every user must bring their own key. Find it by messaging [@userinfobot](https://t.me/userinfobot). |
 | `BANKR_API_KEY` | — | Your own [Bankr](https://bankr.bot/api) key, used only by `BOT_OWNER_ID`. Everyone else links their own with `/bankr <key>`. Needed for swaps and market questions; the bot runs without it, minus those ([details](#bankr--swaps-and-market-data)) |
@@ -132,13 +132,13 @@ The bot needs `TELEGRAM_TOKEN` and the key for the provider `DEFAULT_LLM_PROVIDE
 | `TELEGRAM_ALLOWED_USERS` | — | Comma-separated Telegram user IDs allowed to use the bot: every command, chat, PDF and button. The owner is always allowed. Empty = everyone |
 | `SYSTEM_PROMPT` | — | Override the default system prompt |
 
-### 3. Set up Payouts on Connect
+### 3. Set up Payments on Connect
 
-1. Go to [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts) and tap **Enable API access** to get your key.
-2. Turn on **Enable payouts**. This lets your API key send from your Agent wallet.
+1. Go to [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents) and tap **Enable API access** to get your key.
+2. Turn on **Payments**. This lets your API key send from your Agent wallet.
 3. Add tokens and gas to your **Agent wallet**. Gas is sponsored on Base; on other chains keep some of the chain's gas token there too.
 
-On a chain without payouts support, set a delegation under **Spending caps** instead. To write trust attestations, also turn on **Enable trust attestations** and keep some ETH on Base for gas.
+On a chain Payments does not cover (Celo, Monad, Arc, Robinhood Chain), set **Onchain rules** instead. To write trust attestations, also turn on **Trust** and keep some ETH on Base for gas.
 
 ### 4. Install and run
 
@@ -720,7 +720,7 @@ request, or switch providers — nothing after the cap was executed.
 
 **Bot doesn't respond in groups:** Make sure group privacy mode is disabled. In @BotFather, send `/setprivacy` → select your bot → **Disable**. Then remove and re-add the bot to the group.
 
-**Drop returns 400:** At [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts), make sure **Enable payouts** is on and your Agent wallet has the tokens and gas.
+**Drop returns 400:** At [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents), make sure **Payments** is on and your Agent wallet has the tokens and gas.
 
 **Lookup, score or balance says a key is needed:** the person asking must link their own key with `/connect <key>` in a DM. The host key (`QUIDLI_API_KEY`) only covers `BOT_OWNER_ID`. If *nobody* gets Connect tools, check `QUIDLI_API_KEY` is set in `.env`: the bot registers Connect's MCP tools only when it has a host key.
 

@@ -196,7 +196,7 @@ test('Link Connect → paste → deleted, checked, stored, checklist updated', a
   api = [];
   await tg.handleUpdate(tap(ALICE, 'setup:connect'));
   const edit = api.find((c) => c.method === 'editMessageText');
-  assert.match(edit.payload.text, /connect\.quidli\.xyz\/payouts[\s\S]*Enable API access[\s\S]*Enable payouts[\s\S]*Agent wallet[\s\S]*Then paste your key here/);
+  assert.match(edit.payload.text, /connect\.quidli\.xyz\/agents[\s\S]*Enable API access[\s\S]*Payments[\s\S]*Agent wallet[\s\S]*Then paste your key here/);
   assert.deepEqual(buttonsOf(edit), ['setup:cancel']);
   api = [];
   await tg.handleUpdate(text(ALICE, KEY));

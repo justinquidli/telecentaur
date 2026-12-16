@@ -178,8 +178,8 @@ You are TeleCentaur, a Telegram bot that sends crypto tokens to people using Qui
 
 ## Connect setup (use these words)
 - Sends come from the user's Agent wallet. Call it the Agent wallet, never "Smart Send" or "Connect wallet". On Solana their Personal and Agent wallet share one address.
-- To send, a user needs three things at https://connect.quidli.xyz/payouts: 1. tap Enable API access (that makes their API key), 2. turn on Enable payouts, 3. add tokens and gas to their Agent wallet. A chain without payouts support needs a delegation set under Spending caps instead.
-- Trust attestations also need the Enable trust attestations switch on that page, plus ETH on Base for gas.
+- To send, a user needs three things at https://connect.quidli.xyz/agents: 1. tap Enable API access (that makes their API key), 2. turn on Payments, 3. add tokens and gas to their Agent wallet. Chains Payments does not cover (Celo, Monad, Arc, Robinhood Chain) need Onchain rules on the same page instead.
+- Trust attestations also need the Trust switch on that page, plus ETH on Base for gas.
 - If a send fails because payouts are off or the Agent wallet is short, name the missing step.
 
 ## Checking balance (connect_drop_balance)
@@ -1711,7 +1711,7 @@ async function runTool(name, input, {
     }
     const isOwner = BOT_OWNER_ID && String(senderId) === String(BOT_OWNER_ID);
     const keyToUse = senderApiKey || (isOwner ? QUIDLI_API_KEY : null);
-    if (!keyToUse) return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quidli.xyz/payouts (Enable API access), then DM me /connect <your-key> to link it.' + hostKeyOwnerNote();
+    if (!keyToUse) return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quidli.xyz/agents (Enable API access), then DM me /connect <your-key> to link it.' + hostKeyOwnerNote();
     if (!confirmed) {
       const held = heldActions.hold({
         tool: name, input, senderId: String(senderId), channelId: currentChatId,
@@ -1816,7 +1816,7 @@ async function runTool(name, input, {
       if (name === 'connect_drop' && !confirmed) heldOutcomeRecords.push(contextId ?? String(currentChatId), formatToolRecord(name, input, { error: err.message }));
       if (keyToUse) throw err;
       const reason = mcpFailureReason(err);
-      if (reason === 'auth') return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quidli.xyz/payouts (Enable API access), then DM me /connect <your-key> to link it. Takes a minute, and it only has to be done once.' + hostKeyOwnerNote();
+      if (reason === 'auth') return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quidli.xyz/agents (Enable API access), then DM me /connect <your-key> to link it. Takes a minute, and it only has to be done once.' + hostKeyOwnerNote();
       if (reason === 'quota') return 'Error: Connect is rate-limiting anonymous requests right now. Tell the user, in your own words: linking their own Quidli key gives them their own quota and avoids this.';
       throw err;
     }
@@ -2900,7 +2900,7 @@ tg.command('connect', async (ctx) => {
   if (ctx.chat.type !== 'private') return refuseInGroup(ctx, '/connect');
   const apiKey = commandArg(ctx);
   if (!apiKey) {
-    return ctx.reply('Usage: /connect <your-api-key>\nGet a key at https://connect.quidli.xyz/payouts (tap Enable API access).');
+    return ctx.reply('Usage: /connect <your-api-key>\nGet a key at https://connect.quidli.xyz/agents (tap Enable API access).');
   }
   const scrubbed = await scrubCredentialMessage(ctx);
   if (!encKey) return refuseUnencrypted(ctx, scrubbed);
@@ -2909,7 +2909,7 @@ tg.command('connect', async (ctx) => {
   await ctx.reply(
     '✅ Connected! Drops will now use your Agent wallet.\n\n' +
     '⚠️ Your API key can only send from your Agent wallet, not your personal wallets. ' +
-    'To send, turn on Enable payouts and add tokens and gas to your Agent wallet at https://connect.quidli.xyz/payouts. ' +
+    'To send, turn on Payments and add tokens and gas to your Agent wallet at https://connect.quidli.xyz/agents. ' +
     'DM /revoke anytime to disconnect, and you can revoke the key itself there.\n\n' +
     HOST_ACCESS_NOTE + scrubNote(scrubbed)
   ).catch(() => {});
@@ -2948,13 +2948,13 @@ async function handleBalance(ctx) {
     const why = !QUIDLI_API_KEY ? ''
       : !BOT_OWNER_ID ? '\nThis bot has its own Connect key, but BOT_OWNER_ID is empty in its .env, so it pays for nobody. If you run this bot, set it to your Telegram user ID and restart.'
       : '\nThis bot\'s own Connect key only pays for its owner. If you run this bot, BOT_OWNER_ID in its .env must be the ID of the account you post from.';
-    return ctx.reply(`No Connect key is linked for you. Get one at https://connect.quidli.xyz/payouts (tap Enable API access), then DM me /connect <your-api-key>.${why}`).catch(() => {});
+    return ctx.reply(`No Connect key is linked for you. Get one at https://connect.quidli.xyz/agents (tap Enable API access), then DM me /connect <your-api-key>.${why}`).catch(() => {});
   }
   let bal;
   try { bal = JSON.parse(await mcpCallTool('connect_drop_balance', { chainId: picked.chain.id }, key)); }
   catch (err) { return ctx.reply(`⚠️ Couldn't read the balance from Quidli Connect: ${String(err.message).slice(0, 150)}. Try again in a minute.`).catch(() => {}); }
   if (Number(bal?.httpStatus) >= 400 || !bal?.walletAddress) {
-    return ctx.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Check that Enable payouts is on at https://connect.quidli.xyz/payouts.`).catch(() => {});
+    return ctx.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Check that Payments is on at https://connect.quidli.xyz/agents.`).catch(() => {});
   }
   const who = senderApiKey ? 'Your Agent wallet' : "The bot's wallet (the host Connect key)";
   // Discord markdown in the shared text: bold and code marks read as literal
@@ -3603,7 +3603,7 @@ tg.start(async (ctx) => {
   if (!payload.startsWith('claim_')) {
     const welcome = ctx.reply(
       "I'm TeleCentaur, your crypto-sending assistant. Mention me in a group or DM me to send USDC, check wallets, and more.\n\n" +
-      'DM /connect <your-api-key> to link your Quidli Connect account. Get a key at connect.quidli.xyz/payouts\n' +
+      'DM /connect <your-api-key> to link your Quidli Connect account. Get a key at connect.quidli.xyz/agents\n' +
       'DM /llm <provider> <key> to run on your own AI key, and /llm_share <provider> to let your team use it\n' +
       '/balance shows what your Agent wallet holds (add a chain, e.g. /balance solana), including SOL for fees on Solana\n\n' +
       '📄 Send a PDF (with a caption, or mention me in a group) and I\'ll read it. While a document is in the chat, ' +
@@ -4078,7 +4078,7 @@ async function handleChatMessage(ctx) {
     ? '[User has a personal Quidli API key connected — drops will use their Agent wallet]'
     : isOwner
       ? '[User is the bot owner — drops will use the host\'s Agent wallet]'
-      : `[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me /connect <your-api-key> to link their Quidli account (get a key at connect.quidli.xyz/payouts, Enable API access). Do not proceed with any token transfer.${hostKeyOwnerNote()}]`;
+      : `[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me /connect <your-api-key> to link their Quidli account (get a key at connect.quidli.xyz/agents, Enable API access). Do not proceed with any token transfer.${hostKeyOwnerNote()}]`;
 
   const now = new Date();
   const timeContext = `[Current date and time: ${now.toUTCString()} | Local ISO: ${now.toISOString()}]`;
