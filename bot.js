@@ -31,6 +31,7 @@ import { formatReplyContext } from './reply-context.js';
 import { bankrAgent, createBankrThreads, bankrSwapAndDrop } from './bankr.js';
 import { resolveRecipientsToWallets } from './recipients.js';
 import { findPastedSecret, pastedSecretReply } from './pasted-secrets.js';
+import { asksQuestion, createFollowUps } from './follow-up.js';
 import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { checkEndpointUrl, urlForLog } from './endpoint-guard.js';
@@ -59,6 +60,7 @@ for (const k of Object.keys(process.env)) {
   if (/^your_.*_here$/.test(String(process.env[k]).trim())) delete process.env[k];
 }
 
+const followUps = createFollowUps();
 const {
   TELEGRAM_TOKEN,
   ANTHROPIC_API_KEY,
@@ -3792,7 +3794,11 @@ async function handleChatMessage(ctx) {
     return;
   }
 
-  if (!isPrivate && !isMentioned && !isReplyToBot && !addressesOwnAgent) {
+  // The bot's last answer here asked this person a question: their next plain
+  // message is the answer (follow-up.js). Nobody else's.
+  const isFollowUp = !isPrivate && !isMentioned && !isReplyToBot && !addressesOwnAgent && followUps.take(chatId, senderId);
+
+  if (!isPrivate && !isMentioned && !isReplyToBot && !addressesOwnAgent && !isFollowUp) {
     // An unrecognised /command in a group is usually another bot's, so silence is
     // right. But if it's close to one of THIS sender's own agents it's a typo —
     // and staying silent there just looks like the bot is broken. Note names can
@@ -4359,6 +4365,7 @@ async function handleChatMessage(ctx) {
     if (agent) recordDigest(contextId, `/${agentTag(agent, username, isPrivate)}`, accumulated);
     await editor.finalize(finalText);
     documentTaint.tick(contextId);
+    if (!isPrivate && asksQuestion(accumulated)) followUps.open(chatId, senderId);
 
   } catch (err) {
     console.error(`[${agent ? `agent:${agent.agent_name}` : provider}] error:`, err);
