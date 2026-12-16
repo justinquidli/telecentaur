@@ -179,6 +179,17 @@ test('allowlist set: a stranger can still win a watcher, be counted as a member,
   assert.deepEqual(handled, ['join', '/start']);
 });
 
+test('allowlist set: a stranger tapping a key share link is refused like any stranger; no handler runs', async () => {
+  const { bot, handled } = makeBot(String(OWNER));
+  apiCalls = [];
+  await bot.handleUpdate(textUpdate(STRANGER, '/start share_AbCdEfGhIjKlMnOpQrStUvWx'));
+  assert.deepEqual(handled, []);
+  assert.deepEqual(apiCalls.filter((c) => c.method === 'sendMessage').map((c) => c.payload.text), [ACCESS_REFUSAL]);
+  // The owner's tap reaches /start, where the link is redeemed.
+  await bot.handleUpdate(textUpdate(OWNER, '/start share_AbCdEfGhIjKlMnOpQrStUvWx'));
+  assert.deepEqual(handled, ['/start']);
+});
+
 test('allowlist set: a stranger\'s key command is deleted, not kept in the chat', async () => {
   const { bot } = makeBot(String(OWNER));
   apiCalls = [];
