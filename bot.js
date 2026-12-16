@@ -38,6 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
 import { createRepeatGuard } from './repeat-guard.js';
+import { pickConditionModel, evaluateCondition } from './condition-check.js';
 import { solanaFeeCheck, solanaFailHint, balanceChain, formatBalance } from './wallet-balance.js';
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -1604,7 +1605,7 @@ function trackedRunTool(name, input, ctx) {
 }
 
 async function runTool(name, input, {
-  senderId, senderApiKey, currentChatId, isPrivateChat, contextId = null,
+  senderId, senderUsername = null, senderApiKey, currentChatId, isPrivateChat, contextId = null,
   documentInContext = false, quotesOther = false, confirmed = false, heldNotices = null,
 } = {}) {
   console.log(`[tool] ${name}`, JSON.stringify(input).slice(0, 120));
@@ -1869,17 +1870,21 @@ async function runTool(name, input, {
   }
 
   if (name === 'conditional_drop') {
-    if (!anthropic) return JSON.stringify({ error: 'Conditional drops need ANTHROPIC_API_KEY on this bot: the condition is checked by Claude. Nothing was scheduled.' });
     const isOwner = BOT_OWNER_ID && String(senderId) === String(BOT_OWNER_ID);
     const keyToUse = senderApiKey || (isOwner ? QUIDLI_API_KEY : null);
     if (!keyToUse) return JSON.stringify({ error: 'No Quidli API key connected.' });
+    // The condition is checked later on the scheduler's own AI key (the host's
+    // only if they're allowed it), so refuse now rather than at check time.
+    if (!conditionModelFor(senderId, senderUsername, currentChatId)) {
+      return JSON.stringify({ error: NO_CONDITION_MODEL + ' Nothing was scheduled.' });
+    }
     const { condition, checkAt, ...dropParams } = input;
     const checkAtMs = new Date(checkAt).getTime();
     if (isNaN(checkAtMs)) return JSON.stringify({ error: 'Invalid checkAt timestamp. Provide an ISO 8601 UTC string, e.g. "2026-06-27T22:30:00Z".' });
     const executeAt = Math.floor(checkAtMs / 1000);
     const jobId = crypto.randomUUID();
     db.prepare('INSERT INTO scheduled_drops (id, sender_id, chat_id, drop_input, execute_at) VALUES (?, ?, ?, ?, ?)')
-      .run(jobId, String(senderId), String(currentChatId), JSON.stringify({ type: 'conditional', condition, dropParams }), executeAt);
+      .run(jobId, String(senderId), String(currentChatId), JSON.stringify({ type: 'conditional', condition, dropParams, schedulerUsername: senderUsername ?? null }), executeAt);
     setTimeout(() => executeConditionalDrop(jobId), Math.max(0, checkAtMs - Date.now()));
     return JSON.stringify({ success: true, jobId, condition, checkAt: new Date(executeAt * 1000).toISOString() });
   }
@@ -2017,29 +2022,24 @@ async function executeConditionalDrop(jobId) {
   const stored = JSON.parse(job.drop_input);
   const { condition, dropParams } = stored;
 
-  try {
-    const evalNow = new Date();
-    let evalMessages = [{
-      role: 'user',
-      content: `Evaluate this condition as true or false via web search.\nCurrent time: ${evalNow.toUTCString()}\nCondition: "${condition}"\nRespond ONLY with JSON: {"result": true} or {"result": false}`,
-    }];
-    const evalTools = [{ name: 'web_search', description: 'Search the web', input_schema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } }];
-    let conditionMet = false;
+  // Checked on the scheduler's own AI key, or the host's only if they're still
+  // allowed it now. Jobs from before the username was stored check by ID alone.
+  const pick = conditionModelFor(job.sender_id, stored.schedulerUsername ?? null, job.chat_id);
+  if (!pick) {
+    console.warn(`[conditional-drop] ${jobId} cancelled: no AI key ${job.sender_id} may use`);
+    await tg.telegram.sendMessage(job.chat_id ?? job.sender_id,
+      `❌ Conditional drop cancelled: "${condition}"\n${NO_CONDITION_MODEL} Nothing was sent.`).catch(() => {});
+    return;
+  }
 
-    for (let i = 0; i < 5; i++) {
-      if (!anthropic) throw new Error('this bot has no ANTHROPIC_API_KEY, and conditions are checked by Claude');
-      const evalRes = await anthropic.messages.create({ model: CLAUDE_MODEL, max_tokens: 1024, tools: evalTools, messages: evalMessages });
-      if (evalRes.stop_reason === 'tool_use') {
-        const toolBlocks = evalRes.content.filter((b) => b.type === 'tool_use');
-        const toolResults = await Promise.all(toolBlocks.map(async (tb) => ({ type: 'tool_result', tool_use_id: tb.id, content: JSON.stringify(await braveSearch(tb.input.query)) })));
-        evalMessages = [...evalMessages, { role: 'assistant', content: evalRes.content }, { role: 'user', content: toolResults }];
-        continue;
-      }
-      const text = evalRes.content.find((b) => b.type === 'text')?.text ?? '';
-      const match = text.match(/\{.*"result"\s*:\s*(true|false).*\}/s);
-      if (match) conditionMet = match[1] === 'true';
-      break;
-    }
+  try {
+    console.log(`[conditional-drop] ${jobId} checking with ${pick.provider} (${pick.source} key)`);
+    const conditionMet = await evaluateCondition({
+      condition,
+      now: new Date(),
+      llm: await conditionLlm(pick),
+      search: braveSearch,
+    });
 
     // Post results to the original chat where it was set up, fall back to DM
     const notifyChat = job.chat_id ?? job.sender_id;
@@ -2203,6 +2203,43 @@ async function getOpenAIClient(userApiKey, baseURL, headers) {
     ...(baseURL ? { baseURL } : {}),
     ...(headers ? { defaultHeaders: headers } : {}),
   });
+}
+
+// ─── Conditional-drop model ───────────────────────────────────────────────────
+
+const NO_CONDITION_MODEL = 'The condition is checked with your own AI key, and you have none linked that can do it. ' +
+  'DM me /llm <provider> <key> to link one (anthropic, openai, gemini, openrouter or nous), then set the drop up again.';
+
+// Which key checks a user's condition: see condition-check.js. The chat's
+// provider goes first among their own keys.
+function conditionModelFor(userId, username, chatId) {
+  return pickConditionModel({
+    userId,
+    username,
+    activeProvider: chatId != null ? getChannelProvider(String(chatId)) : null,
+    defaultProvider: DEFAULT_LLM_PROVIDER,
+    getUserKey: getUserLlmKeyFor,
+    mayUseHostKey,
+    hostKeyFor,
+    modelFor: (provider, stored) => stored || defaultModelForProvider(provider) || 'openai/gpt-4o',
+  });
+}
+
+// A client for exactly the picked key. The key is always passed in, so none of
+// these fall back to a host key.
+async function conditionLlm({ provider, apiKey, model }) {
+  if (!apiKey) throw new Error('no key picked');
+  if (provider === 'anthropic') {
+    return { kind: 'anthropic', client: new Anthropic({ apiKey, ...LLM_TIMEOUT }), model };
+  }
+  if (provider === 'gemini') {
+    const { GoogleGenAI } = await import('@google/genai');
+    return { kind: 'gemini', client: new GoogleGenAI({ apiKey }), model };
+  }
+  const baseURL = provider === 'openrouter' ? 'https://openrouter.ai/api/v1'
+    : provider === 'hermes' ? NOUS_API_BASE_URL
+    : undefined;
+  return { kind: 'openai', client: await getOpenAIClient(apiKey, baseURL), model };
 }
 
 function getGeminiTools() {
@@ -3153,6 +3190,7 @@ async function handleConfirmCommand(ctx, verb, payload = ctx.payload) {
     // Key is looked up now, not at hold time: a /revoke in between must stick.
     raw = await trackedRunTool(action.tool, action.input, {
       senderId,
+      senderUsername: ctx.from.username ?? null,
       senderApiKey: getUserApiKey(senderId),
       currentChatId: action.channelId,
       isPrivateChat: action.isPrivateChat,
@@ -3606,6 +3644,7 @@ async function handleChatMessage(ctx) {
 
   const toolCtx = {
     senderId,
+    senderUsername: msg.from.username ?? null,
     senderApiKey,
     currentChatId: chatId,
     isPrivateChat: isPrivate,

@@ -71,29 +71,12 @@ test('no host Anthropic key: getAnthropicClient says what to do; a user key stil
   assert.equal(friendly('anthropic', err), `⚠️ ${err.message}`);
 });
 
-test('no host Anthropic key: conditional drops are refused up front, and a pending one fails cleanly', async () => {
-  // Refused when scheduled, before anything is stored.
+test('conditional drops no longer need a host Anthropic key: refused up front only without a usable model', () => {
   const handler = SRC.match(/if \(name === 'conditional_drop'\) \{[\s\S]*?\n {2}\}/)?.[0];
   assert.ok(handler);
-  assert.ok(handler.indexOf('if (!anthropic) return JSON.stringify') < handler.indexOf('INSERT INTO scheduled_drops'));
-
-  // One stored before the key was removed: it fails with a message, no crash, no send.
-  const sent = [];
-  let dropped = false;
-  const job = { id: 'j', sender_id: '1', chat_id: '5', drop_input: JSON.stringify({ condition: 'it rains', dropParams: { recipients: ['a'] } }) };
-  const db = { prepare: () => ({ get: () => job, run: () => {} }) };
-  const run = build(grab('executeConditionalDrop'), 'executeConditionalDrop', {
-    db, anthropic: null, CLAUDE_MODEL: 'm', braveSearch: async () => ({}),
-    tg: { telegram: { sendMessage: async (chat, text) => { sent.push([chat, text]); } } },
-    BOT_OWNER_ID: '1', getUserApiKey: () => null, QUIDLI_API_KEY: 'q',
-    quidliDrop: async () => { dropped = true; return {}; },
-    console: { error: () => {}, log: () => {} },
-  });
-  await run('j');
-  assert.equal(dropped, false);
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0][0], '5');
-  assert.match(sent[0][1], /Conditional drop failed: this bot has no ANTHROPIC_API_KEY/);
+  assert.doesNotMatch(handler, /anthropic|ANTHROPIC_API_KEY/);
+  assert.ok(handler.indexOf('conditionModelFor(senderId, senderUsername, currentChatId)') < handler.indexOf('INSERT INTO scheduled_drops'));
+  assert.doesNotMatch(grab('executeConditionalDrop'), /anthropic\.messages|CLAUDE_MODEL/);
 });
 
 test('no host Anthropic key: "switch to claude" needs a key of the user\'s own', () => {

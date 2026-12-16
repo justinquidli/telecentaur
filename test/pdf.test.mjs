@@ -194,7 +194,9 @@ function buildRunTool() {
     db: { prepare: () => ({ run: () => calls.push({ tool: 'db-write' }), all: () => [], get: () => null }) },
     scheduleDropJob: () => {},
     executeConditionalDrop: () => {},
-    anthropic: {}, // host Claude client: conditional drops are refused without one
+    // A model is available to check conditions: conditional drops are refused without one.
+    conditionModelFor: () => ({ provider: 'anthropic', apiKey: 'k', model: 'm', source: 'own' }),
+    NO_CONDITION_MODEL: 'no model',
     createPendingClaim: () => { calls.push({ tool: 'claim' }); return { id: 'c1', expiresAt: 0, link: 'https://t.me/bot?start=claim_c1' }; },
     tg: { telegram: { sendMessage: async () => {} } },
     holdReason, sendGuardPrompt, TRUST_BATCH_TOOL, TRUST_BATCH_MAX, validateTrustBatch, isTrustAction,

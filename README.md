@@ -7,7 +7,7 @@ A Claude-powered Telegram bot with [Quidli Connect](https://connect.quid.li) int
 
 ## Your own copy, your own keys
 
-This repo is the code, not a hosted service. Every copy someone runs is a separate bot with its own Telegram account, its own keys and its own database. Copies share nothing with each other: your keys only reach the copy you link them to. The copy Quidli runs, [@TeleCentaurBot](https://t.me/TeleCentaurBot), is a demo for trying it out.
+This repo is the code, not a hosted service. Every copy someone runs is a separate bot with its own Telegram account, its own keys and its own database. Copies share nothing with each other: your keys only reach the copy you link them to. Quidli runs its own copy, [@TeleCentaurBot](https://t.me/TeleCentaurBot), for its own chats. To use TeleCentaur, run your own ([Setup](#setup)).
 
 - **To use it in your own chats, run your own copy** ([Setup](#setup)). Your keys then stay on your machine.
 - **Whoever runs a copy can read the keys linked to it.** People link their Connect key (it can send from their wallet), their Bankr key and their AI keys. Encryption doesn't stop the person running the bot from reading them (see [Securing your bot](#securing-your-bot)). Only link your keys to a copy run by you or someone you trust.
@@ -117,7 +117,7 @@ The bot needs `TELEGRAM_TOKEN` and the key for the provider `DEFAULT_LLM_PROVIDE
 |---|---|---|
 | `TELEGRAM_TOKEN` | ✅ | Bot token from @BotFather |
 | `DEFAULT_LLM_PROVIDER` | — | The AI the bot runs on: `anthropic` (default), `openai`, `gemini`, or `hermes` (Nous Portal; the internal id is still `hermes`, so `nous` is not a valid value here) |
-| AI key | ✅ | One key, for the provider above: `ANTHROPIC_API_KEY` ([console.anthropic.com](https://console.anthropic.com)), `OPENAI_API_KEY` ([platform.openai.com](https://platform.openai.com)), `GEMINI_API_KEY` ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)) or `NOUS_API_KEY` ([portal.nousresearch.com](https://portal.nousresearch.com), one key, 200+ models). Add more to let chats switch. Conditional drops need `ANTHROPIC_API_KEY` |
+| AI key | ✅ | One key, for the provider above: `ANTHROPIC_API_KEY` ([console.anthropic.com](https://console.anthropic.com)), `OPENAI_API_KEY` ([platform.openai.com](https://platform.openai.com)), `GEMINI_API_KEY` ([aistudio.google.com/apikey](https://aistudio.google.com/apikey)) or `NOUS_API_KEY` ([portal.nousresearch.com](https://portal.nousresearch.com), one key, 200+ models). Add more to let chats switch. |
 | `QUIDLI_API_KEY` | ✅ | API key from [connect.quid.li](https://connect.quid.li) |
 | `MASTER_ENCRYPTION_KEY` | ✅ | A random secret you generate (not a Quidli key): 64 hex chars that encrypt the keys your users link. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Without it the bot runs, but users can't link keys. Back it up — see [Securing your bot](#securing-your-bot) |
 | `BOT_OWNER_ID` | ✅* | Your Telegram user ID. Grants you the host Quidli wallet without `/connect`, **and** is the only account that can use the host's LLM keys by default. Leave it unset and nobody can — every user must bring their own key. Find it by messaging [@userinfobot](https://t.me/userinfobot). |
@@ -533,6 +533,8 @@ ask the owner for access, and they can't switch the chat's provider either.
 
 OpenRouter and Minds are per-user by design and never touch host credentials.
 
+Conditional drops follow the same rule: the condition is checked on the scheduler's own key, and on a host key only if they are allowed one ([details](#scheduled--conditional-drops)).
+
 ### Bring your own key
 
 Any user can run on their own credits by DMing the bot. Keys are stored AES-256-GCM
@@ -608,7 +610,9 @@ list my scheduled drops
 cancel drop <id>
 ```
 
-Scheduled drops survive bot restarts. Conditional drops use Brave Search to evaluate the condition at the scheduled check time. Claude does the checking, so they need `ANTHROPIC_API_KEY` set, whatever provider the bot runs on.
+Scheduled drops survive bot restarts. Conditional drops use Brave Search to evaluate the condition at the scheduled check time.
+
+The condition is checked with the AI key of the person who set the drop up, not the bot's: any of their keys linked with `/llm` (Anthropic, OpenAI, Gemini, OpenRouter or Nous), starting with the provider the chat is on. The host's keys are used only for the owner and people allowed them ([Who can use the host's keys](#who-can-use-the-hosts-keys)), and that is checked again at check time. Someone with no usable key is told to link one with `/llm`, and nothing is scheduled; if their key is gone by check time, the drop is cancelled and the chat is told why.
 
 ## Channel watchers
 
