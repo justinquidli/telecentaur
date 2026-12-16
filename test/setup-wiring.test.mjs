@@ -196,7 +196,7 @@ test('Link Connect → paste → deleted, checked, stored, checklist updated', a
   api = [];
   await tg.handleUpdate(tap(ALICE, 'setup:connect'));
   const edit = api.find((c) => c.method === 'editMessageText');
-  assert.match(edit.payload.text, /connect\.quid\.li[\s\S]*Enable API access[\s\S]*Paste it here/);
+  assert.match(edit.payload.text, /connect\.quidli\.xyz\/payouts[\s\S]*Enable API access[\s\S]*Enable payouts[\s\S]*Agent wallet[\s\S]*Then paste your key here/);
   assert.deepEqual(buttonsOf(edit), ['setup:cancel']);
   api = [];
   await tg.handleUpdate(text(ALICE, KEY));
@@ -327,7 +327,7 @@ test('access gate first: a stranger never sees the checklist, by command, button
   await tg.handleUpdate(text(STRANGER, KEY));
   assert.deepEqual(handled, []);
   assert.ok(!shown().includes('Connect: not linked'), 'no checklist');
-  assert.ok(!shown().includes('Paste it here'));
+  assert.ok(!shown().includes('paste your key here'));
   assert.equal(store.connect.size, 0);
   const answer = api.find((c) => c.method === 'answerCallbackQuery');
   assert.equal(answer.payload.text, ACCESS_REFUSAL);

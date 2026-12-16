@@ -193,7 +193,7 @@ test('checkProvider routes each provider to its API and uses the configured mode
   assert.equal((await checkProvider('nope', 'k', {}, f)).ok, false);
 });
 
-test('connect check: account, Smart Send wallet, low gas off Base', async () => {
+test('connect check: account, Agent wallet, low gas off Base', async () => {
   const tools = { connect_me: { profile: { username: 'ana' } }, connect_drop_balance: { walletAddress: '0xabc' } };
   const mcp = async (url, init) => {
     const { params } = JSON.parse(init.body);
@@ -201,7 +201,7 @@ test('connect check: account, Smart Send wallet, low gas off Base', async () => 
     return reply(200, { result: { content: [{ type: 'text', text: JSON.stringify(tools[params.name]) }] } });
   };
   assert.deepEqual(await checkConnect('k', mcp), { ok: true, username: 'ana', smartSendWallet: '0xabc', lowGas: false });
-  assert.match((await checkConnect('k', async () => reply(401, {}))).why, /connect\.quid\.li/);
+  assert.match((await checkConnect('k', async () => reply(401, {}))).why, /connect\.quidli\.xyz\/payouts/);
   const noSmartSend = async (url, init) => {
     const { params } = JSON.parse(init.body);
     if (params.name === 'connect_drop_balance') return reply(200, { result: { isError: true, content: [{ type: 'text', text: 'Smart Send not enabled' }] } });
