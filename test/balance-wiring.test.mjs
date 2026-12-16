@@ -42,7 +42,7 @@ const solBal = (lamports) => ({ walletAddress: 'SoLw', assets: [{ type: 'native'
 test('Solana pre-check: no SOL stops a USDC send; low SOL warns without Discord markup; Base is skipped', async () => {
   const send = { chainId: SOL_ID, tokenContract: USDC_SOL, amountInWeiPerRecipient: '1000000', recipients: [{}] };
   const none = await preCheck(solBal(0))(send, 'k');
-  assert.match(none.problem, /^⚠️ Not sent: the Connect wallet on Solana has no SOL for the network fee/);
+  assert.match(none.problem, /^⚠️ Not sent: the Agent wallet on Solana has no SOL for the network fee/);
   const low = await preCheck(solBal(1_000_000))(send, 'k');
   assert.equal(low.problem, null);
   assert.match(low.note, /^⚠️ Low on SOL/);
