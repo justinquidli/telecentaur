@@ -194,6 +194,7 @@ function buildRunTool() {
     db: { prepare: () => ({ run: () => calls.push({ tool: 'db-write' }), all: () => [], get: () => null }) },
     scheduleDropJob: () => {},
     executeConditionalDrop: () => {},
+    anthropic: {}, // host Claude client: conditional drops are refused without one
     createPendingClaim: () => { calls.push({ tool: 'claim' }); return { id: 'c1', expiresAt: 0, link: 'https://t.me/bot?start=claim_c1' }; },
     tg: { telegram: { sendMessage: async () => {} } },
     holdReason, sendGuardPrompt, TRUST_BATCH_TOOL, TRUST_BATCH_MAX, validateTrustBatch, isTrustAction,

@@ -42,6 +42,12 @@ import { solanaFeeCheck, solanaFailHint, balanceChain, formatBalance } from './w
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
+// Placeholders left from .env.example (your_..._here) count as unset, so a
+// copied example never reaches a provider as if it were a key.
+for (const k of Object.keys(process.env)) {
+  if (/^your_.*_here$/.test(String(process.env[k]).trim())) delete process.env[k];
+}
+
 const {
   TELEGRAM_TOKEN,
   ANTHROPIC_API_KEY,
@@ -94,8 +100,27 @@ const {
 const NOUS_API_BASE_URL = 'https://inference-api.nousresearch.com/v1';
 
 
-if (!TELEGRAM_TOKEN) throw new Error('TELEGRAM_TOKEN is required');
-if (!ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is required');
+// What the bot needs to start: a Telegram token and a key for the AI provider
+// it runs on by default (any of the four, not only Anthropic). Returns the one
+// line to print, or null when nothing is missing.
+function startupConfigProblem(env) {
+  const unset = (v) => !v || /^your_.*_here$/.test(String(v).trim());
+  const provider = env.DEFAULT_LLM_PROVIDER || 'anthropic';
+  const keyName = { anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', gemini: 'GEMINI_API_KEY', hermes: 'NOUS_API_KEY' }[provider];
+  if (!keyName) return `DEFAULT_LLM_PROVIDER is "${provider}". Use anthropic, openai, gemini or hermes, or run \`npm run setup\`.`;
+  const missing = ['TELEGRAM_TOKEN', keyName].filter((k) => unset(env[k]));
+  if (!missing.length) return null;
+  return `${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} not set. Run \`npm run setup\` to set the bot up.`;
+}
+
+// A missing key stops the bot with one line that says what to do, not a stack trace.
+{
+  const problem = startupConfigProblem(process.env);
+  if (problem) {
+    console.error(`\n${problem}\n`);
+    process.exit(1);
+  }
+}
 if (!QUIDLI_API_KEY) console.warn('⚠️  QUIDLI_API_KEY not set — only users with their own linked key can send.');
 
 const ALLOWED_USERS = new Set(
@@ -1262,6 +1287,7 @@ async function solanaPreCheck(input, apiKey) {
 // temporary outage isn't mistaken for a broken Quidli key.
 function friendlyProviderError(provider, err) {
   const msg = err?.message ?? String(err);
+  if (err?.code === 'NO_HOST_KEY') return `⚠️ ${msg}`;
   const aiName = { gemini: 'Gemini', openai: 'OpenAI', hermes: 'Nous Portal', nous: 'Nous Portal', openrouter: 'OpenRouter', anthropic: 'Anthropic' }[provider] ?? provider ?? 'The AI provider';
   if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota') || msg.includes('rate limit')) {
     return `⚠️ ${aiName} (the AI provider) is rate-limiting or out of quota. Wait a moment and try again, or add billing to that ${aiName} account. Your Quidli Connect key isn't affected.`;
@@ -1843,6 +1869,7 @@ async function runTool(name, input, {
   }
 
   if (name === 'conditional_drop') {
+    if (!anthropic) return JSON.stringify({ error: 'Conditional drops need ANTHROPIC_API_KEY on this bot: the condition is checked by Claude. Nothing was scheduled.' });
     const isOwner = BOT_OWNER_ID && String(senderId) === String(BOT_OWNER_ID);
     const keyToUse = senderApiKey || (isOwner ? QUIDLI_API_KEY : null);
     if (!keyToUse) return JSON.stringify({ error: 'No Quidli API key connected.' });
@@ -2000,6 +2027,7 @@ async function executeConditionalDrop(jobId) {
     let conditionMet = false;
 
     for (let i = 0; i < 5; i++) {
+      if (!anthropic) throw new Error('this bot has no ANTHROPIC_API_KEY, and conditions are checked by Claude');
       const evalRes = await anthropic.messages.create({ model: CLAUDE_MODEL, max_tokens: 1024, tools: evalTools, messages: evalMessages });
       if (evalRes.stop_reason === 'tool_use') {
         const toolBlocks = evalRes.content.filter((b) => b.type === 'tool_use');
@@ -2145,10 +2173,16 @@ function loadPendingDrops() {
 // Model calls give up after 2 min and retry once, instead of the SDK default
 // of 10 min × 3 tries — a stalled provider left "Thinking…" up for ages.
 const LLM_TIMEOUT = { timeout: 120_000, maxRetries: 1 };
-const anthropic = new Anthropic({ apiKey: ANTHROPIC_API_KEY, ...LLM_TIMEOUT });
+// Null when the host runs on another provider and has no Anthropic key.
+const anthropic = ANTHROPIC_API_KEY ? new Anthropic({ apiKey: ANTHROPIC_API_KEY, ...LLM_TIMEOUT }) : null;
 
 function getAnthropicClient(userApiKey) {
   if (userApiKey) return new Anthropic({ apiKey: userApiKey, ...LLM_TIMEOUT });
+  if (!anthropic) {
+    const err = new Error(`This bot has no Claude key. DM me /llm anthropic <key> to use your own, or say "switch to ${DEFAULT_LLM_PROVIDER === 'hermes' ? 'nous' : DEFAULT_LLM_PROVIDER}".`);
+    err.code = 'NO_HOST_KEY';
+    throw err;
+  }
   return anthropic;
 }
 
@@ -3433,6 +3467,11 @@ async function handleChatMessage(ctx) {
       await ctx.reply('⚠️ GEMINI_API_KEY is not set in .env.').catch(() => {});
       return;
     }
+    if (switchTarget === 'anthropic' && !ANTHROPIC_API_KEY
+        && !getUserLlmKeyFor(senderId, 'anthropic') && !getUserLlmKeyFor(senderId, 'openrouter')) {
+      await ctx.reply('⚠️ ANTHROPIC_API_KEY is not set in .env, and you don\'t have a personal Anthropic key connected. DM me /llm anthropic <key> (get one at console.anthropic.com).').catch(() => {});
+      return;
+    }
     if (switchTarget === 'openai' && !OPENAI_API_KEY) {
       await ctx.reply('⚠️ OPENAI_API_KEY is not set in .env.').catch(() => {});
       return;
@@ -3761,7 +3800,8 @@ async function handleChatMessage(ctx) {
       // OpenRouter on their own credits. The host-key gate above lets them through
       // on the OpenRouter key alone, so this must not depend on REQUIRE_USER_LLM_KEY:
       // it did, and with that unset they ran on the host's ANTHROPIC_API_KEY.
-      if (!anthKey && orKey && !mayUseHostKey(senderId, username)) {
+      // The same goes for anyone when the host has no Anthropic key at all.
+      if (!anthKey && orKey && (!mayUseHostKey(senderId, username) || !ANTHROPIC_API_KEY)) {
         accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
           baseURL: 'https://openrouter.ai/api/v1',
           model: OPENROUTER_CLAUDE_SLUG,
@@ -3850,6 +3890,7 @@ tg.launch({
   mcpCallTool('connect_get_chains', {}, QUIDLI_API_KEY)
     .then((out) => { const w = defaultChainWarning(DEFAULT_CHAIN_INFO, JSON.parse(out)?.chains); if (w) console.warn(`⚠️  ${w}`); })
     .catch(() => {});
+  if (ANTHROPIC_API_KEY) console.log(`   Anthropic: ${CLAUDE_MODEL} ✓`);
   if (GEMINI_API_KEY) console.log(`   Gemini: ${GEMINI_MODEL} ✓`);
   if (OPENAI_API_KEY) console.log(`   OpenAI: ${OPENAI_MODEL} ✓`);
   if (NOUS_API_KEY) console.log(`   Nous Portal: ${NOUS_MODEL} ✓ (200+ models, per-user override with /llm nous <key> <model>)`);
